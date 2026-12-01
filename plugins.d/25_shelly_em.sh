@@ -89,19 +89,25 @@ fi
 BASE_URL=${SHELLY_BASE_URL:-http://$SHELLY_IP}
 BASE_URL=$(printf '%s' "$BASE_URL" | sed 's:/*$::')
 
-CURL_AUTH=""
-if [ -n "$SHELLY_USER" ] && [ -n "$SHELLY_PASS" ]; then
-    CURL_AUTH="--anyauth -u $SHELLY_USER:$SHELLY_PASS"
-fi
+shelly_curl() {
+    if [ -n "$SHELLY_USER" ] && [ -n "$SHELLY_PASS" ]; then
+        _esc_user=$(printf '%s' "$SHELLY_USER" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
+        _esc_pass=$(printf '%s' "$SHELLY_PASS" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
+        {
+            printf 'user = "%s:%s"\n' "$_esc_user" "$_esc_pass"
+            printf 'anyauth\n'
+        } | curl -kfsS --connect-timeout 5 --max-time 12 --config - "$1" 2>/dev/null || true
+    else
+        curl -kfsS --connect-timeout 5 --max-time 12 "$1" </dev/null 2>/dev/null || true
+    fi
+}
 
 # Try Gen2/Pro first
-# shellcheck disable=SC2086
-RAW=$(curl -kfsS --connect-timeout 5 --max-time 12 $CURL_AUTH "$BASE_URL/rpc/Shelly.GetStatus" </dev/null 2>/dev/null || true)
+RAW=$(shelly_curl "$BASE_URL/rpc/Shelly.GetStatus")
 GEN=2
 if [ -z "$RAW" ]; then
     # Fallback to Gen1
-    # shellcheck disable=SC2086
-    RAW=$(curl -kfsS --connect-timeout 5 --max-time 12 $CURL_AUTH "$BASE_URL/status" </dev/null 2>/dev/null || true)
+    RAW=$(shelly_curl "$BASE_URL/status")
     GEN=1
 fi
 

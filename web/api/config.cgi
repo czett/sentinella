@@ -100,6 +100,9 @@ SHELLY_TMP_FILE=
 TIBBER_CONFIG_DIR=$ADDON_DIR/config/plugins
 TIBBER_ENV_FILE=${TIBBER_ENV:-$TIBBER_CONFIG_DIR/tibber.env}
 TIBBER_TMP_FILE=
+CCU_SENSORS_CONFIG_DIR=$ADDON_DIR/config/plugins
+CCU_SENSORS_ENV_FILE=${CCU_SENSORS_ENV:-$CCU_SENSORS_CONFIG_DIR/ccu_sensors.env}
+CCU_SENSORS_TMP_FILE=
 PLUGINS_ENV_FILE=$ADDON_DIR/config/plugins.env
 NOTIFY_SCRIPT=$ADDON_DIR/lib/notify_signal.sh
 TEST_RESULT=$STATE_DIR/notify_test.result
@@ -130,6 +133,9 @@ RENAULT_NOTIFY_HIGH_ENABLED=0
 RENAULT_NOTIFY_HIGH_SOC=80
 CCU_NOTIFY_DC_ENABLED=0
 CCU_NOTIFY_DC_THRESHOLD=80
+CCU_SENSOR_ALERT_ENABLED=false
+CCU_SENSOR_ALERT_AFTER=20:00
+CCU_SENSOR_ALERT_OPEN_MIN=0
 WEATHER_CITY=LOKAL
 WEATHER_LAT=51.51
 WEATHER_LON=7.46
@@ -189,6 +195,52 @@ is_safe_label() {
         return 1
     fi
     [ "${#1}" -le 64 ]
+}
+
+is_safe_ccu_channels() {
+    _ccs_in=$1
+    [ "${#_ccs_in}" -le 512 ] || return 1
+    if printf '%s' "$_ccs_in" | grep -q '[[:cntrl:]]'; then
+        return 1
+    fi
+    case "$_ccs_in" in
+        *'"'*|*"'"*|*';'*|*'\'*|*'$'*|*'`'*|*'('*|*'*'*|*'{'*|*'}'*|*'<'*|*'>'*) return 1 ;;
+    esac
+    _ccs_old_ifs=$IFS
+    IFS=','
+    for _ccs_tok in $_ccs_in; do
+        _ccs_t=$(printf '%s' "$_ccs_tok" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+        [ -n "$_ccs_t" ] || continue
+        case "$_ccs_t" in
+            BidCos-RF.*) _ccs_rest=${_ccs_t#BidCos-RF.} ;;
+            HmIP-RF.*)   _ccs_rest=${_ccs_t#HmIP-RF.} ;;
+            *)           _ccs_rest=$_ccs_t ;;
+        esac
+        case "$_ccs_rest" in
+            *:*)
+                _ccs_ser=${_ccs_rest%%:*}
+                _ccs_num=${_ccs_rest#*:}
+                ;;
+            *)
+                IFS=$_ccs_old_ifs
+                return 1
+                ;;
+        esac
+        case "$_ccs_ser" in
+            ''|*[!A-Za-z0-9_-]*)
+                IFS=$_ccs_old_ifs
+                return 1
+                ;;
+        esac
+        case "$_ccs_num" in
+            ''|*[!0-9]*)
+                IFS=$_ccs_old_ifs
+                return 1
+                ;;
+        esac
+    done
+    IFS=$_ccs_old_ifs
+    return 0
 }
 
 is_safe_host() {
@@ -490,6 +542,16 @@ msg() {
         en:forecast_lon_invalid) printf 'Enter a valid longitude (-180 to 180).' ;;
         de:write_forecast) printf 'Die PV-Prognose-Konfiguration kann nicht geschrieben werden.' ;;
         en:write_forecast) printf 'Cannot write the PV forecast configuration.' ;;
+        de:ccu_sensor_channels_invalid) printf 'Ungültige CCU3-Sensorkanäle (erlaubt: BidCos-RF.SERIE:1, HmIP-RF.SERIE:1).' ;;
+        en:ccu_sensor_channels_invalid) printf 'Invalid CCU3 sensor channels (allowed: BidCos-RF.SERIAL:1, HmIP-RF.SERIAL:1).' ;;
+        de:ccu_sensor_title_invalid) printf 'Ungültiger Kartentitel für CCU3-Sensoren.' ;;
+        en:ccu_sensor_title_invalid) printf 'Invalid card title for CCU3 sensors.' ;;
+        de:ccu_sensor_alert_after_invalid) printf 'Geben Sie eine gültige Uhrzeit im Format HH:MM (00:00–23:59) ein.' ;;
+        en:ccu_sensor_alert_after_invalid) printf 'Enter a valid time in HH:MM format (00:00–23:59).' ;;
+        de:ccu_sensor_alert_open_min_invalid) printf 'Geben Sie eine Wartezeit zwischen 0 und 1440 Minuten ein.' ;;
+        en:ccu_sensor_alert_open_min_invalid) printf 'Enter a delay between 0 and 1440 minutes.' ;;
+        de:ccu_sensor_alert_en_bool) printf 'Ungültiger Wert für die Offen-Warnung der CCU3-Sensoren.' ;;
+        en:ccu_sensor_alert_en_bool) printf 'Invalid boolean for the CCU3 open sensor alert.' ;;
         *) printf 'Request failed.' ;;
     esac
 }
@@ -501,6 +563,7 @@ cleanup() {
     [ -n "${CCU_HEALTH_TMP_FILE:-}" ] && rm -f "$CCU_HEALTH_TMP_FILE" 2>/dev/null
     [ -n "${WEATHER_TMP_FILE:-}" ] && rm -f "$WEATHER_TMP_FILE" 2>/dev/null
     [ -n "${FORECAST_TMP_FILE:-}" ] && rm -f "$FORECAST_TMP_FILE" 2>/dev/null
+    [ -n "${CCU_SENSORS_TMP_FILE:-}" ] && rm -f "$CCU_SENSORS_TMP_FILE" 2>/dev/null
     [ -n "$TEST_WRAPPER" ] && rm -f "$TEST_WRAPPER" 2>/dev/null
     if [ "${CONFIG_LOCK_OWNED:-0}" = "1" ]; then
         rm -rf "$CONFIG_LOCK" 2>/dev/null
@@ -815,6 +878,31 @@ load_tibber_env() {
     return 0
 }
 
+load_ccu_sensors_env() {
+    CCU_SENSOR_CHANNELS=
+    CCU_SENSOR_TITLE=
+    CCU_SENSOR_ALERT_ENABLED=false
+    CCU_SENSOR_ALERT_AFTER=20:00
+    CCU_SENSOR_ALERT_OPEN_MIN=0
+    if [ -r "$CCU_SENSORS_ENV_FILE" ]; then
+        # shellcheck source=/dev/null
+        . "$CCU_SENSORS_ENV_FILE" 2>/dev/null || true
+    fi
+    CCU_SENSOR_CHANNELS=$(trim_ws "${CCU_SENSOR_CHANNELS:-}")
+    CCU_SENSOR_TITLE=$(trim_ws "${CCU_SENSOR_TITLE:-}")
+    case "$CCU_SENSOR_ALERT_ENABLED" in
+        1|true|TRUE|on|ON|yes|YES) CCU_SENSOR_ALERT_ENABLED=true ;;
+        *) CCU_SENSOR_ALERT_ENABLED=false ;;
+    esac
+    case "$CCU_SENSOR_ALERT_AFTER" in
+        [01][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) ;;
+        *) CCU_SENSOR_ALERT_AFTER=20:00 ;;
+    esac
+    is_uint "$CCU_SENSOR_ALERT_OPEN_MIN" || CCU_SENSOR_ALERT_OPEN_MIN=0
+    [ "$CCU_SENSOR_ALERT_OPEN_MIN" -le 1440 ] || CCU_SENSOR_ALERT_OPEN_MIN=0
+    return 0
+}
+
 load_env() {
     load_renault_env
     load_ccu_health_env
@@ -822,6 +910,7 @@ load_env() {
     load_forecast_env
     load_shelly_env
     load_tibber_env
+    load_ccu_sensors_env
     [ -r "$ENV_FILE" ] || return 1
     # shellcheck source=/dev/null
     . "$ENV_FILE" || return 1
@@ -860,6 +949,7 @@ load_env() {
     load_forecast_env
     load_shelly_env
     load_tibber_env
+    load_ccu_sensors_env
     return 0
 }
 
@@ -890,6 +980,8 @@ config_payload() {
     [ "$CCU_NOTIFY_DC_ENABLED" = "1" ] && _ccu_dc_en=true
     _notify_disabled=false
     [ "$NOTIFY_DISABLED" = "1" ] && _notify_disabled=true
+    _ccu_sensor_alert_en=false
+    [ "$CCU_SENSOR_ALERT_ENABLED" = "true" ] && _ccu_sensor_alert_en=true
 
     case "$SMA_PORT" in
         ''|*[!0-9]*) _port=443 ;;
@@ -939,6 +1031,11 @@ config_payload() {
     printf ',"forecast_az":%s' "$(json_str "$FORECAST_AZ")"
     printf ',"forecast_lat":%s' "$(json_str "$FORECAST_LAT")"
     printf ',"forecast_lon":%s' "$(json_str "$FORECAST_LON")"
+    printf ',"ccu_sensor_channels":%s' "$(json_str "$CCU_SENSOR_CHANNELS")"
+    printf ',"ccu_sensor_title":%s' "$(json_str "$CCU_SENSOR_TITLE")"
+    printf ',"ccu_sensor_alert_enabled":%s' "$_ccu_sensor_alert_en"
+    printf ',"ccu_sensor_alert_after":%s' "$(json_str "$CCU_SENSOR_ALERT_AFTER")"
+    printf ',"ccu_sensor_alert_open_min":%s' "$CCU_SENSOR_ALERT_OPEN_MIN"
     printf ',"writable":%s' "$_writable"
     printf '}\n'
 }
@@ -1242,6 +1339,47 @@ EOF
     return 0
 }
 
+save_ccu_sensors_env() {
+    _ccs_ch=${1-$CCU_SENSOR_CHANNELS}
+    _ccs_title=${2-$CCU_SENSOR_TITLE}
+    _ccs_alert_en=${3-$CCU_SENSOR_ALERT_ENABLED}
+    _ccs_alert_after=${4-$CCU_SENSOR_ALERT_AFTER}
+    _ccs_alert_min=${5-$CCU_SENSOR_ALERT_OPEN_MIN}
+
+    mkdir -p "$CCU_SENSORS_CONFIG_DIR" 2>/dev/null || return 1
+    chmod 700 "$ADDON_DIR/config" "$CCU_SENSORS_CONFIG_DIR" 2>/dev/null || true
+
+    CCU_SENSORS_TMP_FILE=$CCU_SENSORS_ENV_FILE.tmp.$$
+    (
+        umask 077
+        if [ -r "$CCU_SENSORS_ENV_FILE" ]; then
+            cat "$CCU_SENSORS_ENV_FILE" > "$CCU_SENSORS_TMP_FILE"
+        else
+            cat > "$CCU_SENSORS_TMP_FILE" <<'EOF'
+# Sentinella - CCU3 Contact & Tilt Sensors plugin configuration (mode 600)
+CCU_SENSOR_CHANNELS=''
+CCU_SENSOR_TITLE=''
+CCU_SENSOR_ALERT_ENABLED='false'
+CCU_SENSOR_ALERT_AFTER='20:00'
+CCU_SENSOR_ALERT_OPEN_MIN='0'
+EOF
+        fi
+    ) || return 1
+
+    chmod 600 "$CCU_SENSORS_TMP_FILE" 2>/dev/null || true
+    env_set "$CCU_SENSORS_TMP_FILE" CCU_SENSOR_CHANNELS "$_ccs_ch" || return 1
+    env_set "$CCU_SENSORS_TMP_FILE" CCU_SENSOR_TITLE "$_ccs_title" || return 1
+    env_set "$CCU_SENSORS_TMP_FILE" CCU_SENSOR_ALERT_ENABLED "$_ccs_alert_en" || return 1
+    env_set "$CCU_SENSORS_TMP_FILE" CCU_SENSOR_ALERT_AFTER "$_ccs_alert_after" || return 1
+    env_set "$CCU_SENSORS_TMP_FILE" CCU_SENSOR_ALERT_OPEN_MIN "$_ccs_alert_min" || return 1
+    chmod 600 "$CCU_SENSORS_TMP_FILE" 2>/dev/null || true
+
+    mv -f "$CCU_SENSORS_TMP_FILE" "$CCU_SENSORS_ENV_FILE" 2>/dev/null || return 1
+    chmod 600 "$CCU_SENSORS_ENV_FILE" 2>/dev/null || true
+    CCU_SENSORS_TMP_FILE=
+    return 0
+}
+
 sync_plugins_env() {
     _pe_key=$1
     _pe_val=$2
@@ -1260,6 +1398,7 @@ PLUGIN_RENAULT_ZOE=0
 PLUGIN_FORECAST_SOLAR=0
 PLUGIN_SHELLY_EM=0
 PLUGIN_TIBBER=0
+PLUGIN_CCU_SENSORS=0
 EOF
         fi
     ) || return 1
@@ -1845,6 +1984,73 @@ save_config() {
         fi
     fi
 
+    _ccs_ch_val=$CCU_SENSOR_CHANNELS
+    _ccs_title_val=$CCU_SENSOR_TITLE
+    _ccs_alert_en_val=$CCU_SENSOR_ALERT_ENABLED
+    _ccs_alert_after_val=$CCU_SENSOR_ALERT_AFTER
+    _ccs_alert_min_val=$CCU_SENSOR_ALERT_OPEN_MIN
+    _want_ccu_sensors=0
+    if body_has ccu_sensor_channels; then
+        _ccs_raw=$(trim_ws "$(body_str ccu_sensor_channels)")
+        if [ -n "$_ccs_raw" ]; then
+            is_safe_ccu_channels "$_ccs_raw" \
+                || fail "400 Bad Request" "$(msg ccu_sensor_channels_invalid)" "ccu_sensor_channels"
+            _ccs_norm=""
+            _ccs_old_ifs=$IFS
+            IFS=','
+            for _ccs_tok in $_ccs_raw; do
+                _ccs_t=$(printf '%s' "$_ccs_tok" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+                [ -n "$_ccs_t" ] || continue
+                if [ -n "$_ccs_norm" ]; then
+                    _ccs_norm="$_ccs_norm,$_ccs_t"
+                else
+                    _ccs_norm="$_ccs_t"
+                fi
+            done
+            IFS=$_ccs_old_ifs
+            _ccs_ch_val=$_ccs_norm
+        else
+            _ccs_ch_val=""
+        fi
+        _want_ccu_sensors=1
+    fi
+    if body_has ccu_sensor_title; then
+        _ccs_t_raw=$(trim_ws "$(body_str ccu_sensor_title)")
+        if [ -n "$_ccs_t_raw" ]; then
+            is_safe_label "$_ccs_t_raw" \
+                || fail "400 Bad Request" "$(msg ccu_sensor_title_invalid)" "ccu_sensor_title"
+        fi
+        _ccs_title_val=$_ccs_t_raw
+        _want_ccu_sensors=1
+    fi
+    if body_has ccu_sensor_alert_enabled; then
+        _ccs_alert_en_val=$(body_bool ccu_sensor_alert_enabled)
+        if [ -z "$_ccs_alert_en_val" ]; then
+            fail "400 Bad Request" "$(msg ccu_sensor_alert_en_bool)" "ccu_sensor_alert_enabled"
+        fi
+        _want_ccu_sensors=1
+    fi
+    if body_has ccu_sensor_alert_after; then
+        _ccs_alert_after_val=$(trim_ws "$(body_str ccu_sensor_alert_after)")
+        case "$_ccs_alert_after_val" in
+            [01][0-9]:[0-5][0-9]|2[0-3]:[0-5][0-9]) ;;
+            *) fail "400 Bad Request" "$(msg ccu_sensor_alert_after_invalid)" "ccu_sensor_alert_after" ;;
+        esac
+        _want_ccu_sensors=1
+    fi
+    if body_has ccu_sensor_alert_open_min; then
+        _ccs_alert_min_val=$(body_num ccu_sensor_alert_open_min)
+        if ! is_uint "$_ccs_alert_min_val" || [ "$_ccs_alert_min_val" -gt 1440 ]; then
+            fail "400 Bad Request" "$(msg ccu_sensor_alert_open_min_invalid)" "ccu_sensor_alert_open_min"
+        fi
+        _want_ccu_sensors=1
+    fi
+    if [ "$_want_ccu_sensors" = "1" ]; then
+        save_ccu_sensors_env "$_ccs_ch_val" "$_ccs_title_val" \
+            "$_ccs_alert_en_val" "$_ccs_alert_after_val" "$_ccs_alert_min_val" \
+            || fail "500 Internal Server Error" "$(msg write_failed)"
+    fi
+
     # Notification edge state belongs to the state machine, not to the
     # settings UI. A save must never delete, truncate or rewrite it; a lost
     # state file would re-arm alerts the moment the threshold is exceeded.
@@ -1859,6 +2065,10 @@ save_config() {
     if [ "$_want_forecast" = "1" ] && [ -x "$ADDON_DIR/plugins.d/30_forecast_solar.sh" ]; then
         FORECAST_SOLAR_ADDON_DIR="$ADDON_DIR" FORECAST_SOLAR_ENV="$FORECAST_ENV_FILE" \
             "$ADDON_DIR/plugins.d/30_forecast_solar.sh" </dev/null >/dev/null 2>&1 &
+    fi
+    if [ "$_want_ccu_sensors" = "1" ] && [ -x "$ADDON_DIR/plugins.d/40_ccu_sensors.sh" ]; then
+        CCU_SENSORS_ADDON_DIR="$ADDON_DIR" CCU_SENSORS_ENV="$CCU_SENSORS_ENV_FILE" \
+            "$ADDON_DIR/plugins.d/40_ccu_sensors.sh" </dev/null >/dev/null 2>&1 &
     fi
     if [ -x "$ADDON_DIR/bin/check_soc.sh" ]; then
         SENTINELLA_RUN_PLUGINS=1 "$ADDON_DIR/bin/check_soc.sh" </dev/null >/dev/null 2>&1 &

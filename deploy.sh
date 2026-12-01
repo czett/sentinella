@@ -181,17 +181,19 @@ for tool in ssh tar; do
     command -v "$tool" >/dev/null 2>&1 || die "required tool not found: $tool"
 done
 
-for file in VERSION .env package/uninstall.sh bin/check_soc.sh lib/notify_signal.sh lib/plugin_notify.sh lib/notify.sh setup_variables.sh \
+for file in VERSION .env package/uninstall.sh rc.d/sentinella bin/check_soc.sh lib/notify_signal.sh lib/plugin_notify.sh lib/notify.sh setup_variables.sh \
             plugins.d/10_ccu_health.sh \
             plugins.d/15_weather.sh \
             plugins.d/20_renault_zoe.sh \
             plugins.d/25_shelly_em.sh \
             plugins.d/30_forecast_solar.sh \
             plugins.d/35_tibber.sh \
+            plugins.d/40_ccu_sensors.sh \
             config/plugins/weather.env.example \
             config/plugins/renault.env.example \
             config/plugins/forecast_solar.env.example \
             config/plugins/ccu_health.env.example \
+            config/plugins/ccu_sensors.env.example \
             web/index.html web/style.css web/app.js \
             web/favicon.svg web/favicon.ico \
             web/api/config.cgi web/api/settings.cgi \
@@ -241,7 +243,7 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
-mkdir -p "$STAGE/bin" "$STAGE/lib" "$STAGE/web/api" \
+mkdir -p "$STAGE/bin" "$STAGE/lib" "$STAGE/rc.d" "$STAGE/web/api" \
          "$STAGE/plugins.d" "$STAGE/config/plugins"
 install -m 644 "$ROOT/VERSION"               "$STAGE/VERSION"
 install -m 700 "$ROOT/bin/check_soc.sh"      "$STAGE/bin/check_soc.sh"
@@ -250,18 +252,15 @@ install -m 755 "$ROOT/lib/plugin_notify.sh"  "$STAGE/lib/plugin_notify.sh"
 install -m 755 "$ROOT/lib/notify.sh"         "$STAGE/lib/notify.sh"
 install -m 700 "$ROOT/setup_variables.sh"    "$STAGE/setup_variables.sh"
 install -m 755 "$ROOT/package/uninstall.sh"  "$STAGE/uninstall.sh"
+install -m 755 "$ROOT/rc.d/sentinella"       "$STAGE/rc.d/sentinella"
 for _plugin_src in "$ROOT/plugins.d"/*.sh; do
     [ -f "$_plugin_src" ] || continue
     install -m 755 "$_plugin_src" "$STAGE/plugins.d/$(basename "$_plugin_src")"
 done
-install -m 644 "$ROOT/config/plugins/weather.env.example" \
-    "$STAGE/config/plugins/weather.env.example"
-install -m 644 "$ROOT/config/plugins/renault.env.example" \
-    "$STAGE/config/plugins/renault.env.example"
-install -m 644 "$ROOT/config/plugins/ccu_health.env.example" \
-    "$STAGE/config/plugins/ccu_health.env.example"
-install -m 644 "$ROOT/config/plugins/forecast_solar.env.example" \
-    "$STAGE/config/plugins/forecast_solar.env.example"
+for _plugin_ex_src in "$ROOT/config/plugins"/*.env.example; do
+    [ -f "$_plugin_ex_src" ] || continue
+    install -m 644 "$_plugin_ex_src" "$STAGE/config/plugins/$(basename "$_plugin_ex_src")"
+done
 # Staged separately: an existing remote .env keeps its credentials.
 install -m 600 "$ROOT/.env"                  "$STAGE/.env.new"
 install -m 644 "$ROOT/web/index.html"        "$STAGE/web/index.html"
@@ -300,7 +299,9 @@ fi
 
 # Fallback for installations that predate uninstall.sh.
 for _worker in check_soc.sh notify_signal.sh plugin_notify.sh \
-              10_ccu_health.sh 15_weather.sh 20_renault_zoe.sh 30_forecast_solar.sh; do
+              10_ccu_health.sh 15_weather.sh 20_renault_zoe.sh \
+              25_shelly_em.sh 30_forecast_solar.sh 35_tibber.sh \
+              40_ccu_sensors.sh; do
     killall "$_worker" 2>/dev/null || true
 done
 for _cron in /usr/local/crontabs/root /etc/crontabs/root; do
@@ -349,7 +350,7 @@ mkdir -p "$ADDON_DIR/state" "$ADDON_DIR/plugins.d" "$ADDON_DIR/config/plugins" \
 chmod 700 "$ADDON_DIR" "$ADDON_DIR/bin" "$ADDON_DIR/lib" "$ADDON_DIR/state" \
     "$ADDON_DIR/plugins.d" "$ADDON_DIR/config" "$ADDON_DIR/config/plugins" \
     "$ADDON_DIR/state/plugins" "$ADDON_DIR/state/notifications"
-chmod 755 "$ADDON_DIR/bin/check_soc.sh" "$ADDON_DIR/lib/notify_signal.sh" "$ADDON_DIR/lib/plugin_notify.sh" "$ADDON_DIR/lib/notify.sh" "$ADDON_DIR/setup_variables.sh"
+chmod 755 "$ADDON_DIR/bin/check_soc.sh" "$ADDON_DIR/lib/notify_signal.sh" "$ADDON_DIR/lib/plugin_notify.sh" "$ADDON_DIR/lib/notify.sh" "$ADDON_DIR/setup_variables.sh" "$ADDON_DIR/rc.d/sentinella"
 
 # Plugins are independently executable. Glob so future plugins inherit 755
 # without another deploy.sh edit.
@@ -360,28 +361,18 @@ done
 
 # Ship the plugin defaults as an example only. An operator's
 # forecast_solar.env and renault.env must survive every redeployment untouched.
-if [ -f "$ADDON_DIR/config/plugins/weather.env.example" ]; then
-    chmod 644 "$ADDON_DIR/config/plugins/weather.env.example"
+for _plugin_ex in "$ADDON_DIR/config/plugins"/*.env.example; do
+    [ -f "$_plugin_ex" ] || continue
+    chmod 644 "$_plugin_ex"
+done
+if [ -f "$ADDON_DIR/config/plugins/forecast_solar.env.example" ] && [ ! -f "$ADDON_DIR/config/plugins/forecast_solar.env" ]; then
+    printf 'Plugin defaults available in %s/config/plugins/forecast_solar.env.example\n' \
+        "$ADDON_DIR"
 fi
-if [ -f "$ADDON_DIR/config/plugins/weather.env" ]; then
-    chmod 600 "$ADDON_DIR/config/plugins/weather.env" 2>/dev/null || true
-fi
-if [ -f "$ADDON_DIR/config/plugins/forecast_solar.env.example" ]; then
-    chmod 644 "$ADDON_DIR/config/plugins/forecast_solar.env.example"
-    if [ ! -f "$ADDON_DIR/config/plugins/forecast_solar.env" ]; then
-        printf 'Plugin defaults available in %s/config/plugins/forecast_solar.env.example\n' \
-            "$ADDON_DIR"
-    fi
-fi
-if [ -f "$ADDON_DIR/config/plugins/renault.env.example" ]; then
-    chmod 644 "$ADDON_DIR/config/plugins/renault.env.example"
-fi
-if [ -f "$ADDON_DIR/config/plugins/renault.env" ]; then
-    chmod 600 "$ADDON_DIR/config/plugins/renault.env" 2>/dev/null || true
-fi
-if [ -f "$ADDON_DIR/config/plugins/forecast_solar.env" ]; then
-    chmod 600 "$ADDON_DIR/config/plugins/forecast_solar.env" 2>/dev/null || true
-fi
+for _plugin_env in "$ADDON_DIR/config/plugins"/*.env; do
+    [ -f "$_plugin_env" ] || continue
+    chmod 600 "$_plugin_env" 2>/dev/null || true
+done
 if [ -f "$ADDON_DIR/state/plugins/.renault_session" ]; then
     chmod 600 "$ADDON_DIR/state/plugins/.renault_session" 2>/dev/null || true
 fi
@@ -694,6 +685,16 @@ if [ "$SKIP_CRON" != "1" ]; then
         || /etc/init.d/S71crond restart >/dev/null 2>&1 \
         || /etc/init.d/S98crond restart >/dev/null 2>&1 \
         || true
+
+    # Install rc.d boot script so CCU3 firmware updates/reboots restore cron.
+    RCD_DIR=/usr/local/etc/config/rc.d
+    if [ -d /usr/local/etc/config ] || [ -d "$RCD_DIR" ]; then
+        mkdir -p "$RCD_DIR"
+        cp -f "$ADDON_DIR/rc.d/sentinella" "$RCD_DIR/sentinella"
+        chmod 755 "$RCD_DIR/sentinella"
+        chown root:root "$RCD_DIR/sentinella"
+        printf 'Installed boot script in %s/sentinella\n' "$RCD_DIR"
+    fi
 fi
 
 if [ "$SKIP_VARS" != "1" ]; then
@@ -719,7 +720,7 @@ if [ "$SKIP_TEST" != "1" ]; then
             printf \"WARNING: first check failed or timed out; see log or run the script manually.\\n\" >&2
         fi
 
-        for _p in 10_ccu_health.sh 15_weather.sh 20_renault_zoe.sh 30_forecast_solar.sh; do
+        for _p in 10_ccu_health.sh 15_weather.sh 20_renault_zoe.sh 25_shelly_em.sh 30_forecast_solar.sh 35_tibber.sh 40_ccu_sensors.sh; do
             if [ -x \"\$ADDON_DIR/plugins.d/\$_p\" ]; then
                 if run_verify \"\$ADDON_DIR/plugins.d/\$_p\"; then
                     printf \"%s plugin checked.\\n\" \"\$_p\"

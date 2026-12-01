@@ -208,6 +208,7 @@ cleanup() {
         "${WEB_STATUS_FILE:-}" "${_snapshot:-}"; do
         [ -n "$_tmp" ] && rm -f "$_tmp.tmp" 2>/dev/null
     done
+    [ -n "${HISTORY_FILE:-}" ] && rm -f "$HISTORY_FILE.tail.tmp" 2>/dev/null
     exit "$_rc"
 }
 
@@ -291,6 +292,7 @@ load_config() {
     WEB_ENABLED=${WEB_ENABLED:-true}
     WEB_STATUS_FILE=${WEB_STATUS_FILE:-$STATE_DIR/status.json}
     WEB_HISTORY_POINTS=${WEB_HISTORY_POINTS:-288}
+    HISTORY_WINDOW_HOURS=${HISTORY_WINDOW_HOURS:-24}
     case "${HERO_SOURCE:-auto}" in
         auto|sma|ccu|shelly) HERO_SOURCE=${HERO_SOURCE:-auto} ;;
         *) HERO_SOURCE=auto ;;
@@ -424,6 +426,10 @@ load_config() {
     fi
     if [ "$WEB_HISTORY_POINTS" -gt 2000 ]; then
         WEB_HISTORY_POINTS=2000
+    fi
+    if ! is_uint "$HISTORY_WINDOW_HOURS" || [ "$HISTORY_WINDOW_HOURS" -lt 1 ]; then
+        log "ERROR: HISTORY_WINDOW_HOURS must be an integer >= 1"
+        return 2
     fi
 
     # Timeouts / retries
@@ -763,17 +769,44 @@ read_last_soc() {
 
 append_history() {
     _soc=$1
-    if ! printf '%s,%s\n' "$NOW" "$_soc" >> "$HISTORY_FILE" 2>/dev/null; then
-        log "WARNING: cannot append to history file $HISTORY_FILE"
-        return 0
+    _max_entries=720
+    _window_secs=$((HISTORY_WINDOW_HOURS * 3600))
+    if [ "$NOW" -gt "$_window_secs" ]; then
+        _cutoff=$((NOW - _window_secs))
+    else
+        _cutoff=0
     fi
-    chmod 600 "$HISTORY_FILE" 2>/dev/null || true
-    _lines=$(wc -l < "$HISTORY_FILE" 2>/dev/null | tr -d ' ')
-    if is_uint "$_lines" && [ "$_lines" -gt "$WEB_HISTORY_POINTS" ]; then
-        if tail -n "$WEB_HISTORY_POINTS" "$HISTORY_FILE" > "$HISTORY_FILE.tmp" 2>/dev/null; then
-            mv -f "$HISTORY_FILE.tmp" "$HISTORY_FILE" 2>/dev/null || true
-            chmod 600 "$HISTORY_FILE" 2>/dev/null || true
+
+    _tmp=$HISTORY_FILE.tmp
+    _tail_tmp=$HISTORY_FILE.tail.tmp
+    if {
+        if [ -r "$HISTORY_FILE" ]; then
+            while IFS=, read -r _h_t _h_s; do
+                is_uint "$_h_t" || continue
+                is_uint "$_h_s" || continue
+                [ "$_h_s" -ge 0 ] || continue
+                [ "$_h_s" -le 100 ] || continue
+                [ "$_h_t" -ge "$_cutoff" ] || continue
+                printf '%s,%s\n' "$_h_t" "$_h_s"
+            done < "$HISTORY_FILE"
         fi
+        printf '%s,%s\n' "$NOW" "$_soc"
+    } > "$_tmp" 2>/dev/null; then
+        _lines=$(wc -l < "$_tmp" 2>/dev/null | tr -d ' ')
+        if is_uint "$_lines" && [ "$_lines" -gt "$_max_entries" ]; then
+            if tail -n "$_max_entries" "$_tmp" > "$_tail_tmp" 2>/dev/null; then
+                mv -f "$_tail_tmp" "$_tmp" 2>/dev/null || rm -f "$_tail_tmp" 2>/dev/null
+            fi
+        fi
+        if mv -f "$_tmp" "$HISTORY_FILE" 2>/dev/null; then
+            chmod 600 "$HISTORY_FILE" 2>/dev/null || true
+        else
+            rm -f "$_tmp" 2>/dev/null || true
+            log "WARNING: cannot update history file $HISTORY_FILE"
+        fi
+    else
+        rm -f "$_tmp" 2>/dev/null || true
+        log "WARNING: cannot write history file $_tmp"
     fi
 }
 
@@ -784,11 +817,19 @@ history_json() {
         return 0
     }
 
+    _window_secs=$((HISTORY_WINDOW_HOURS * 3600))
+    if [ "$NOW" -gt "$_window_secs" ]; then
+        _cutoff=$((NOW - _window_secs))
+    else
+        _cutoff=0
+    fi
+
     while IFS=, read -r _h_t _h_s; do
         is_uint "$_h_t" || continue
         is_uint "$_h_s" || continue
         [ "$_h_s" -ge 0 ] || continue
         [ "$_h_s" -le 100 ] || continue
+        [ "$_h_t" -ge "$_cutoff" ] || continue
         if [ -n "$_json" ]; then
             _json="$_json,"
         fi

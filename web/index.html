@@ -602,6 +602,46 @@
                     </div>
                 </div>
 
+                <label class="switch-row" for="plugin-toggle-40_ccu_sensors">
+                    <span class="field-label" data-i18n="pluginNameCcuSensors">CCU3 Sensors</span>
+                    <input class="switch plugin-toggle" id="plugin-toggle-40_ccu_sensors" data-plugin-id="40_ccu_sensors" type="checkbox" role="switch">
+                </label>
+                <div class="plugin-settings" id="ccu-sensors-settings">
+                    <p class="field-note" data-i18n="ccuSensorsNote">Reads BidCos-RF and HmIP-RF contact/tilt sensors locally via ReGaHSS (zero RF Duty Cycle).</p>
+                    <label class="field" for="ccu-sensor-channels">
+                        <span class="field-label" data-i18n="ccuSensorChannels">Sensor Channels</span>
+                        <input class="input" id="ccu-sensor-channels" name="ccu_sensor_channels" type="text"
+                               autocomplete="off" spellcheck="false" maxlength="512"
+                               placeholder="BidCos-RF.KEQ0000000:1" aria-label="Sensor Channels" data-i18n-aria="ccuSensorChannels">
+                    </label>
+                    <label class="field" for="ccu-sensor-title">
+                        <span class="field-label" data-i18n="ccuSensorTitle">Card Title (optional)</span>
+                        <input class="input" id="ccu-sensor-title" name="ccu_sensor_title" type="text"
+                               autocomplete="off" spellcheck="false" maxlength="64"
+                               placeholder="CCU3 SENSORS" aria-label="Card Title (optional)" data-i18n-aria="ccuSensorTitle">
+                    </label>
+                    <label class="switch-row" for="ccu-sensor-alert-enabled">
+                        <span class="switch-copy">
+                            <span class="field-label" data-i18n="ccuSensorAlertEnabled">Open sensor alert</span>
+                            <span class="field-note" data-i18n="ccuSensorAlertNote">Send one Signal alert per open incident inside the night window.</span>
+                        </span>
+                        <input class="switch" id="ccu-sensor-alert-enabled" name="ccu_sensor_alert_enabled" type="checkbox">
+                    </label>
+                    <div class="field-row">
+                        <label class="field" for="ccu-sensor-alert-after">
+                            <span class="field-label" data-i18n="ccuSensorAlertAfter">Alert window starts</span>
+                            <input class="input" id="ccu-sensor-alert-after" name="ccu_sensor_alert_after" type="time"
+                                   value="20:00" aria-label="Alert window starts" data-i18n-aria="ccuSensorAlertAfter">
+                        </label>
+                        <label class="field" for="ccu-sensor-alert-open-min">
+                            <span class="field-label" data-i18n="ccuSensorAlertOpenMin">Minimum open time (minutes)</span>
+                            <input class="input" id="ccu-sensor-alert-open-min" name="ccu_sensor_alert_open_min" type="number"
+                                   min="0" max="1440" step="1" value="0"
+                                   aria-label="Minimum open time (minutes)" data-i18n-aria="ccuSensorAlertOpenMin">
+                        </label>
+                    </div>
+                </div>
+
                 <label class="switch-row" for="shelly-enabled">
                     <span class="switch-copy">
                         <span class="field-label" data-i18n="enableShelly">Enable Shelly EM</span>

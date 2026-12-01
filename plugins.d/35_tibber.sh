@@ -94,11 +94,15 @@ if [ "$TARIFF_PROVIDER" = "tibber" ]; then
     fi
     TIBBER_URL=${TIBBER_API_URL:-https://api.tibber.com/v1-beta/gql}
     GQL='{"query":"{ viewer { homes { currentSubscription { priceInfo { current { total level } } } } } }"}'
-    RAW=$(curl -kfsS --connect-timeout 5 --max-time 12 \
-        -H "Authorization: Bearer $TIBBER_TOKEN" \
-        -H "Content-Type: application/json" \
-        -d "$GQL" \
-        "$TIBBER_URL" </dev/null 2>/dev/null || true)
+    _esc_token=$(printf '%s' "$TIBBER_TOKEN" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
+    RAW=$(
+        printf 'header = "Authorization: Bearer %s"\n' "$_esc_token" \
+        | curl -kfsS --connect-timeout 5 --max-time 12 \
+            --config - \
+            -H "Content-Type: application/json" \
+            -d "$GQL" \
+            "$TIBBER_URL" 2>/dev/null || true
+    )
     if [ -n "$RAW" ]; then
         PRICE_CT=$(printf '%s' "$RAW" | awk -v sur="${TARIFF_SURCHARGE_CT:-0}" '
         { buf = buf $0 " " }

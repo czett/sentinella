@@ -6,6 +6,31 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-01
+
+### Added
+
+- **CCU3 Contact & Tilt Sensors Plugin (`40_ccu_sensors.sh`)**: Reads `BidCos-RF` and `HmIP-RF` contact/tilt sensors locally via ReGaHSS (`127.0.0.1:8181/rega.exe`) with zero RF Duty Cycle, adaptive `stat` (single sensor) and `list` (multi-sensor) card layouts, `config/plugins/ccu_sensors.env.example`, and full settings drawer integration.
+- **Time-Window Signal Alerts for Sensors**: Stateful open-incident Signal notifications (`CCU_SENSOR_ALERT_ENABLED`, `CCU_SENSOR_ALERT_AFTER` window until `06:00`, `CCU_SENSOR_ALERT_OPEN_MIN`, `CCU_SENSOR_ALERT_NOTIFY_CLOSE`) backed by `NOTIFY_CUSTOM_TEXT` support in `lib/notify_signal.sh`.
+- **Reboot Cron Persistence (`rc.d/sentinella`)**: Installed to `/usr/local/etc/config/rc.d/sentinella` by `deploy.sh` to idempotently restore `*/2 * * * * /usr/local/addons/sentinella/bin/check_soc.sh` after CCU3 reboots or firmware updates.
+- **Configurable History Window (`HISTORY_WINDOW_HOURS`)**: Rolling SoC history window in `bin/check_soc.sh` (default `24` h / `86400` s), capped at `720` entries with atomic `.tmp` + `mv -f` file updates.
+
+### Changed
+
+- **Gap-Aware SoC History Chart**: `web/app.js` breaks the SVG history path whenever consecutive samples are more than `900` s (15 minutes) apart instead of bridging outages with a straight line.
+- **Release Footprint**: Updated `v1.3.0` measurements to `121 KB` tarball and `293 KB` installed.
+
+### Security
+
+- **`curl --config -` Secret Passing**: `25_shelly_em.sh` and `35_tibber.sh` pass authentication headers/credentials via `stdin` (`curl --config -`) instead of command-line arguments.
+- **`HTTP_REFERER` Same-Origin Fallback**: `web/api/plugin_manager.cgi` falls back to validating `HTTP_REFERER` against `HTTP_HOST` when `Origin` is omitted by the client.
+- **ReGa Channel Validation**: `40_ccu_sensors.sh` validates channel identifiers (`BidCos-RF.*`, `HmIP-RF.*`, `<serial>:<ch>`) before interpolating them into the ReGa script.
+
+### Fixed
+
+- **Plugin Re-Enable & Card Seeding**: `web/api/plugin_manager.cgi` removes stale `.disabled` markers when enabling a plugin and seeds an initial `SETUP` card for `40_ccu_sensors` when no state file exists yet.
+- **History Cleanup**: `bin/check_soc.sh` cleans up temporary `.tail.tmp` files on exit and prunes out-of-window entries atomically.
+
 ## [1.2.0] - 2026-11-12
 
 ### Added

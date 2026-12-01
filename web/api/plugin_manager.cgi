@@ -53,7 +53,8 @@ LOCK_DIR=$ADDON_DIR/config/.plugins.lock
 PLUGIN_TABLE='10_ccu_health PLUGIN_CCU_HEALTH ccu_health.json
 15_weather PLUGIN_WEATHER weather.json
 20_renault_zoe PLUGIN_RENAULT_ZOE renault_zoe.json
-30_forecast_solar PLUGIN_FORECAST_SOLAR forecast_solar.json'
+30_forecast_solar PLUGIN_FORECAST_SOLAR forecast_solar.json
+40_ccu_sensors PLUGIN_CCU_SENSORS ccu_sensors.json'
 
 headers() {
     [ -n "$1" ] && printf 'Status: %s\r\n' "$1"
@@ -81,7 +82,7 @@ flag_value() {
         1|true|TRUE|on|ON|yes|YES) printf '1' ;;
         0|false|FALSE|off|OFF|no|NO) printf '0' ;;
         *)
-            if [ "$1" = "PLUGIN_FORECAST_SOLAR" ] || [ "$1" = "PLUGIN_RENAULT_ZOE" ]; then
+            if [ "$1" = "PLUGIN_FORECAST_SOLAR" ] || [ "$1" = "PLUGIN_RENAULT_ZOE" ] || [ "$1" = "PLUGIN_CCU_SENSORS" ]; then
                 printf '0'
             else
                 printf '1'
@@ -111,22 +112,56 @@ case "$REQUEST_METHOD" in
 esac
 
 # --- CSRF guard: JSON media type, same-origin, custom header over HTTP ---
-_ct=$(printf '%s' "${CONTENT_TYPE:-}" | tr '[:upper:]' '[:lower:]')
-case "$_ct" in
-    application/json|application/json\;*|application/json\ *) ;;
-    *) fail "400 Bad Request" "Content-Type must be application/json." ;;
-esac
-_host=$(printf '%s' "${HTTP_HOST:-}" | tr '[:upper:]' '[:lower:]')
-if [ -n "${HTTP_ORIGIN:-}" ]; then
-    _origin=$(printf '%s' "$HTTP_ORIGIN" | tr '[:upper:]' '[:lower:]')
-    case "${_origin%/}" in
-        "http://$_host"|"https://$_host") [ -n "$_host" ] || fail "403 Forbidden" "Cross-origin request rejected." ;;
-        *) fail "403 Forbidden" "Cross-origin request rejected." ;;
+is_same_origin() {
+    _ct=$(printf '%s' "${CONTENT_TYPE:-}" | tr '[:upper:]' '[:lower:]')
+    case "$_ct" in
+        application/json|application/json\;*|application/json\ *) ;;
+        *) fail "400 Bad Request" "Content-Type must be application/json." ;;
     esac
-fi
-if [ -n "$_host" ] && [ "${HTTP_X_REQUESTED_WITH:-}" != "XMLHttpRequest" ]; then
-    fail "403 Forbidden" "Cross-origin request rejected."
-fi
+
+    _host=$(printf '%s' "${HTTP_HOST:-}" | tr '[:upper:]' '[:lower:]')
+    case "$_host" in
+        *:80) _host_http=${_host%:80}; _host_https=$_host ;;
+        *:443) _host_http=$_host; _host_https=${_host%:443} ;;
+        *) _host_http=$_host; _host_https=$_host ;;
+    esac
+
+    if [ -n "${HTTP_ORIGIN:-}" ]; then
+        [ -n "$_host" ] || fail "403 Forbidden" "Cross-origin request rejected."
+        _origin=$(printf '%s' "$HTTP_ORIGIN" | tr '[:upper:]' '[:lower:]')
+        _origin=${_origin%/}
+        case "$_origin" in
+            http://*:80) _origin=${_origin%:80} ;;
+            https://*:443) _origin=${_origin%:443} ;;
+        esac
+        case "$_origin" in
+            "http://$_host"|"http://$_host_http"|"https://$_host"|"https://$_host_https") return 0 ;;
+        esac
+        fail "403 Forbidden" "Cross-origin request rejected."
+    fi
+
+    if [ -n "${HTTP_REFERER:-}" ]; then
+        [ -n "$_host" ] || fail "403 Forbidden" "Cross-origin request rejected."
+        _ref=$(printf '%s' "$HTTP_REFERER" | tr '[:upper:]' '[:lower:]')
+        _ref_scheme=${_ref%%://*}
+        _ref_auth=${_ref#*://}
+        _ref_auth=${_ref_auth%%/*}
+        case "$_ref_scheme:$_ref_auth" in
+            http:*:80) _ref_auth=${_ref_auth%:80} ;;
+            https:*:443) _ref_auth=${_ref_auth%:443} ;;
+        esac
+        case "$_ref_scheme:$_ref_auth" in
+            "http:$_host"|"http:$_host_http"|"https:$_host"|"https:$_host_https") return 0 ;;
+        esac
+        fail "403 Forbidden" "Cross-origin request rejected."
+    fi
+
+    if [ -n "$_host" ] && [ "${HTTP_X_REQUESTED_WITH:-}" != "XMLHttpRequest" ]; then
+        fail "403 Forbidden" "Cross-origin request rejected."
+    fi
+    return 0
+}
+is_same_origin
 
 # --- Body ---
 CONTENT_LENGTH=${CONTENT_LENGTH:-0}
@@ -193,6 +228,16 @@ if [ "$NEW" = "0" ] && [ -f "$STATE_DIR/$TARGET_CARD" ]; then
     rm -f "$STATE_DIR/$TARGET_CARD" 2>/dev/null || true
 elif [ "$NEW" = "1" ]; then
     SCRIPT="${ADDON_DIR}/plugins.d/${REQ_ID}.sh"
+    rm -f "${SCRIPT}.disabled" 2>/dev/null || true
+    if [ "$REQ_ID" = "40_ccu_sensors" ] && [ ! -f "$STATE_DIR/$TARGET_CARD" ]; then
+        mkdir -p "$STATE_DIR" 2>/dev/null || true
+        _seed_tmp="$STATE_DIR/$TARGET_CARD.tmp.$$"
+        _seed_ts=$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf '')
+        printf '{"id":"ccu_sensors","layout":"stat","title":"CCU3 SENSORS","status_badge":"SETUP","status_color":"neutral","timestamp":"%s","primary":{"value":"--","unit":"","label":"STATUS"},"secondary_metrics":[{"label":"STATUS","value":"OFFLINE"}]}\n' "$_seed_ts" > "$_seed_tmp" 2>/dev/null && {
+            chmod 644 "$_seed_tmp" 2>/dev/null || true
+            mv -f "$_seed_tmp" "$STATE_DIR/$TARGET_CARD" 2>/dev/null || rm -f "$_seed_tmp" 2>/dev/null || true
+        }
+    fi
     if [ -x "$SCRIPT" ]; then
         # Run once to immediately re-generate the state JSON card
         "$SCRIPT" >/dev/null 2>&1 &

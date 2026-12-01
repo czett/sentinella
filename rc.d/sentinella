@@ -1,0 +1,82 @@
+#!/bin/sh
+# =============================================================================
+#  Sentinella - CCU3 / RaspberryMatic rc.d boot script
+# =============================================================================
+#  Installed as /usr/local/etc/config/rc.d/sentinella (mode 755).
+#  On CCU3 / RaspberryMatic firmware, /etc/crontabs/root can be reset on
+#  firmware updates or reboots; this script idempotently restores the
+#  two-minute Sentinella cron job at boot.
+# =============================================================================
+
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
+ADDON_DIR=${SENTINELLA_ADDON_DIR:-/usr/local/addons/sentinella}
+CRON_TARGET="$ADDON_DIR/bin/check_soc.sh"
+CRON_LINE="*/2 * * * * $CRON_TARGET >/dev/null 2>&1"
+
+cron_has_target() {
+    grep -v '^[[:space:]]*#' "$1" 2>/dev/null | grep -qF "$CRON_TARGET"
+}
+
+reload_crond() {
+    [ -n "${SENTINELLA_CRON_FILE:-}" ] && return 0
+    [ "${SENTINELLA_SKIP_CROND_RESTART:-0}" = "1" ] && return 0
+    killall crond 2>/dev/null || true
+    crond 2>/dev/null \
+        || /etc/init.d/S71crond restart >/dev/null 2>&1 \
+        || /etc/init.d/S98crond restart >/dev/null 2>&1 \
+        || true
+}
+
+ensure_cron() {
+    if [ -n "${SENTINELLA_CRON_FILE:-}" ]; then
+        _cron_file=$SENTINELLA_CRON_FILE
+        mkdir -p "$(dirname "$_cron_file")"
+        [ -f "$_cron_file" ] || : > "$_cron_file"
+        if cron_has_target "$_cron_file"; then
+            return 0
+        fi
+        printf '%s\n' "$CRON_LINE" >> "$_cron_file"
+        return 0
+    fi
+
+    if command -v crontab >/dev/null 2>&1; then
+        _cron_tmp=${TMPDIR:-/tmp}/sentinella-cron.$$
+        crontab -l > "$_cron_tmp" 2>/dev/null || : > "$_cron_tmp"
+        if cron_has_target "$_cron_tmp"; then
+            rm -f "$_cron_tmp"
+            return 0
+        fi
+        printf '%s\n' "$CRON_LINE" >> "$_cron_tmp"
+        crontab "$_cron_tmp"
+        rm -f "$_cron_tmp"
+        reload_crond
+        return 0
+    fi
+
+    _cron_file=/etc/crontabs/root
+    mkdir -p /etc/crontabs
+    [ -f "$_cron_file" ] || : > "$_cron_file"
+    if cron_has_target "$_cron_file"; then
+        return 0
+    fi
+    printf '%s\n' "$CRON_LINE" >> "$_cron_file"
+    reload_crond
+    return 0
+}
+
+case "${1:-}" in
+    start|restart)
+        ensure_cron
+        ;;
+    stop)
+        ;;
+    info)
+        printf 'Info: <b>Sentinella</b><br>SMA battery &amp; home energy monitor\n'
+        ;;
+    *)
+        printf 'Usage: %s {start|stop|restart|info}\n' "$0" >&2
+        exit 1
+        ;;
+esac

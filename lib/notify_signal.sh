@@ -11,6 +11,7 @@
 #  battery state (this sends a clearly marked test message):
 #
 #      notify_signal.sh --test
+#      NOTIFY_CUSTOM_TEXT="..." notify_signal.sh
 #
 #  Sends a message through the CallMeBot Signal gateway (or any compatible
 #  endpoint). The main cron job never waits for this script.
@@ -75,6 +76,7 @@ usage() {
     cat <<'EOF'
 Usage: notify_signal.sh trigger|reset SOC
        notify_signal.sh --message TEXT
+       NOTIFY_CUSTOM_TEXT=TEXT notify_signal.sh
        notify_signal.sh --test
        notify_signal.sh --help
 
@@ -84,8 +86,14 @@ Usage: notify_signal.sh trigger|reset SOC
   --test        send a test message and validate phone/apikey credentials
   --help        show this help
 
-The script reads the same .env as bin/check_soc.sh. It is normally started in
-the background by the monitor; curl timeouts therefore never block cron.
+The script reads the same .env as bin/check_soc.sh. NOTIFY_CUSTOM_TEXT works
+as an environment or .env fallback for --message, so plugins can dispatch a
+one-off alert without duplicating the CallMeBot request logic. Custom messages
+still use the retry/backoff and lock safety below; they are passed through
+verbatim and are not tied to the battery SoC cooldown.
+
+The script is normally started in the background by the monitor; curl timeouts
+therefore never block cron.
 EOF
 }
 
@@ -389,6 +397,8 @@ main() {
     EVENT=
     SOC=
     TEST=0
+    # NOTIFY_CUSTOM_TEXT (exported or from .env) only applies when no explicit
+    # event was given; it must never override trigger/reset.
     CUSTOM_MSG=
 
     while [ "$#" -gt 0 ]; do
@@ -439,13 +449,35 @@ main() {
                 SOC=0
                 ;;
             *)
-                log "ERROR: first argument must be 'trigger', 'reset', or '--message'"
-                return 2
+                # No positional event: allow NOTIFY_CUSTOM_TEXT from .env to
+                # provide the message after load_config.
+                if [ -n "$EVENT" ]; then
+                    log "ERROR: first argument must be 'trigger', 'reset', or '--message'"
+                    return 2
+                fi
                 ;;
         esac
     fi
 
     load_config || return $?
+
+    if [ "$TEST" != "1" ]; then
+        if [ -z "$EVENT" ] && [ -z "$CUSTOM_MSG" ] && [ -n "${NOTIFY_CUSTOM_TEXT:-}" ]; then
+            CUSTOM_MSG=$NOTIFY_CUSTOM_TEXT
+        fi
+        if [ -n "$CUSTOM_MSG" ]; then
+            EVENT="custom"
+            SOC=0
+        fi
+        if [ "$EVENT" = "custom" ] && [ -z "$CUSTOM_MSG" ]; then
+            log "ERROR: --message requires a non-empty text"
+            return 2
+        fi
+        if [ -z "$EVENT" ]; then
+            log "ERROR: first argument must be 'trigger', 'reset', or '--message'"
+            return 2
+        fi
+    fi
 
     if [ "${NOTIFY_DISABLED:-0}" = "1" ]; then
         log "NOTIFY_DISABLED=1: dispatch suppressed ($EVENT)"

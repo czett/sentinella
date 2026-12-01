@@ -196,6 +196,17 @@
             pluginNameWeather: "Weather (Open-Meteo)",
             pluginNameForecastSolar: "PV Forecast (Experimental)",
             pluginNameRenault: "Renault E-Tech",
+            pluginNameCcuSensors: "CCU3 Sensors",
+            ccuSensorsNote: "Reads BidCos-RF and HmIP-RF contact/tilt sensors locally via ReGaHSS (zero RF Duty Cycle).",
+            ccuSensorChannels: "Sensor Channels",
+            ccuSensorTitle: "Card Title (optional)",
+            ccuSensorChannelsInvalid: "Enter valid CCU3 sensor channels (e.g. BidCos-RF.KEQ0000000:1).",
+            ccuSensorAlertEnabled: "Open sensor alert",
+            ccuSensorAlertNote: "Send one Signal alert per open incident inside the night window.",
+            ccuSensorAlertAfter: "Alert window starts",
+            ccuSensorAlertOpenMin: "Minimum open time (minutes)",
+            ccuSensorAlertAfterInvalid: "Enter a valid time in HH:MM format.",
+            ccuSensorAlertOpenMinInvalid: "Enter a whole number between 0 and 1440 minutes.",
             pluginToggleFailed: "Plugin state could not be saved.",
             weatherCity: "City / Location",
             weatherLat: "Latitude",
@@ -412,6 +423,17 @@
             pluginNameWeather: "Wetter (Open-Meteo)",
             pluginNameForecastSolar: "PV-Prognose (Experimentell)",
             pluginNameRenault: "Renault E-Tech",
+            pluginNameCcuSensors: "CCU3 Sensoren",
+            ccuSensorsNote: "Liest lokale BidCos-RF und HmIP-RF Tür-/Fensterkontakte direkt über ReGaHSS (ohne Funk-Duty-Cycle).",
+            ccuSensorChannels: "Sensorkanäle",
+            ccuSensorTitle: "Kartentitel (optional)",
+            ccuSensorChannelsInvalid: "Gültige CCU3-Sensorkanäle eingeben (z. B. BidCos-RF.KEQ0000000:1).",
+            ccuSensorAlertEnabled: "Offen-Warnung",
+            ccuSensorAlertNote: "Sendet pro Vorfall eine Signal-Warnung, solange ein Sensor im Nachtfenster offen ist.",
+            ccuSensorAlertAfter: "Warnfenster beginnt",
+            ccuSensorAlertOpenMin: "Mindestdauer offen (Minuten)",
+            ccuSensorAlertAfterInvalid: "Geben Sie eine gültige Uhrzeit im Format HH:MM ein.",
+            ccuSensorAlertOpenMinInvalid: "Geben Sie eine ganze Zahl zwischen 0 und 1440 Minuten ein.",
             pluginToggleFailed: "Plugin-Status konnte nicht gespeichert werden.",
             weatherCity: "Stadtname / Standort",
             weatherLat: "Breitengrad",
@@ -630,6 +652,11 @@
         forecastAz: $("forecast-az"),
         forecastLat: $("forecast-lat"),
         forecastLon: $("forecast-lon"),
+        ccuSensorChannels: $("ccu-sensor-channels"),
+        ccuSensorTitle: $("ccu-sensor-title"),
+        ccuSensorAlertEnabled: $("ccu-sensor-alert-enabled"),
+        ccuSensorAlertAfter: $("ccu-sensor-alert-after"),
+        ccuSensorAlertOpenMin: $("ccu-sensor-alert-open-min"),
         renaultNotifyLow: $("renault-notify-low-enabled"),
         renaultNotifyLowSoc: $("renault-notify-low-soc"),
         renaultNotifyHigh: $("renault-notify-high-enabled"),
@@ -1440,8 +1467,10 @@
             }));
         });
 
+        var GAP_THRESHOLD_SECONDS = 900;
         var linePath = points.map(function (point, index) {
-            return (index ? "L" : "M") + x(point.t).toFixed(1) + "," + y(point.soc).toFixed(1);
+            var cmd = (index === 0 || (point.t - points[index - 1].t) > GAP_THRESHOLD_SECONDS) ? "M" : "L";
+            return cmd + x(point.t).toFixed(1) + "," + y(point.soc).toFixed(1);
         }).join(" ");
 
         el.chartLayer.appendChild(svgNode("path", { d: linePath, "class": "chart-line" }));
@@ -2376,12 +2405,13 @@
        ("20_renault_zoe" / "renault_zoe") stay hidden until explicitly enabled. */
     function isPluginDefaultEnabled(id) {
         return id !== "30_forecast_solar" && id !== "forecast_solar" &&
-            id !== "20_renault_zoe" && id !== "renault_zoe";
+            id !== "20_renault_zoe" && id !== "renault_zoe" &&
+            id !== "40_ccu_sensors" && id !== "ccu_sensors";
     }
 
     function filterEnabledPlugins(plugins, states) {
         var st = states || {};
-        var disabled = { forecast_solar: true, renault_zoe: true };
+        var disabled = { forecast_solar: true, renault_zoe: true, ccu_sensors: true };
         Object.keys(st).forEach(function (key) {
             var cardId = String(key).replace(/^[0-9]+_/, "");
             if (st[key] === false) {
@@ -2912,6 +2942,21 @@
         if (el.forecastLon) {
             el.forecastLon.value = data.forecast_lon !== undefined && data.forecast_lon !== null ? String(data.forecast_lon) : "";
         }
+        if (el.ccuSensorChannels) {
+            el.ccuSensorChannels.value = data.ccu_sensor_channels ? String(data.ccu_sensor_channels) : "";
+        }
+        if (el.ccuSensorTitle) {
+            el.ccuSensorTitle.value = data.ccu_sensor_title ? String(data.ccu_sensor_title) : "";
+        }
+        if (el.ccuSensorAlertEnabled) {
+            el.ccuSensorAlertEnabled.checked = data.ccu_sensor_alert_enabled === true;
+        }
+        if (el.ccuSensorAlertAfter) {
+            el.ccuSensorAlertAfter.value = data.ccu_sensor_alert_after ? String(data.ccu_sensor_alert_after) : "20:00";
+        }
+        if (el.ccuSensorAlertOpenMin) {
+            el.ccuSensorAlertOpenMin.value = String(data.ccu_sensor_alert_open_min !== undefined ? data.ccu_sensor_alert_open_min : 0);
+        }
         if (el.renaultNotifyLow) {
             el.renaultNotifyLow.checked = data.renault_notify_low_enabled === true;
         }
@@ -3168,6 +3213,33 @@
                 }
             }
         }
+        if (el.ccuSensorChannels) {
+            var ccsRaw = el.ccuSensorChannels.value.trim();
+            if (ccsRaw !== "") {
+                var ccsParts = ccsRaw.split(",");
+                var ccsRe = /^(?:BidCos-RF\.|HmIP-RF\.)?[A-Za-z0-9_-]+:[0-9]+$/;
+                for (var ccsIdx = 0; ccsIdx < ccsParts.length; ccsIdx++) {
+                    var ccsTok = ccsParts[ccsIdx].trim();
+                    if (ccsTok !== "" && !ccsRe.test(ccsTok)) {
+                        return { field: "ccu-sensor-channels", text: t("ccuSensorChannelsInvalid") };
+                    }
+                }
+            }
+        }
+        if (el.ccuSensorAlertAfter) {
+            var ccaRaw = el.ccuSensorAlertAfter.value.trim();
+            if (ccaRaw !== "" && !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(ccaRaw)) {
+                return { field: "ccu-sensor-alert-after", text: t("ccuSensorAlertAfterInvalid") };
+            }
+        }
+        if (el.ccuSensorAlertOpenMin) {
+            var ccmRaw = el.ccuSensorAlertOpenMin.value.trim();
+            if (ccmRaw !== "") {
+                if (!/^[0-9]+$/.test(ccmRaw) || Number(ccmRaw) > 1440) {
+                    return { field: "ccu-sensor-alert-open-min", text: t("ccuSensorAlertOpenMinInvalid") };
+                }
+            }
+        }
 
         return null;
     }
@@ -3244,6 +3316,21 @@
         }
         if (el.forecastLon) {
             payload.forecast_lon = el.forecastLon.value.trim().replace(",", ".");
+        }
+        if (el.ccuSensorChannels) {
+            payload.ccu_sensor_channels = el.ccuSensorChannels.value.trim();
+        }
+        if (el.ccuSensorTitle) {
+            payload.ccu_sensor_title = el.ccuSensorTitle.value.trim();
+        }
+        if (el.ccuSensorAlertEnabled) {
+            payload.ccu_sensor_alert_enabled = el.ccuSensorAlertEnabled.checked;
+        }
+        if (el.ccuSensorAlertAfter) {
+            payload.ccu_sensor_alert_after = el.ccuSensorAlertAfter.value.trim() || "20:00";
+        }
+        if (el.ccuSensorAlertOpenMin) {
+            payload.ccu_sensor_alert_open_min = Number(el.ccuSensorAlertOpenMin.value.trim() || 0);
         }
         if (el.renaultNotifyLow) {
             payload.renault_notify_low_enabled = el.renaultNotifyLow.checked;
@@ -3861,6 +3948,13 @@
     bindAutoSave(el.forecastAz, function (i) { return { forecast_az: i.value.trim().replace(",", ".") || "0" }; });
     bindAutoSave(el.forecastLat, function (i) { return { forecast_lat: i.value.trim().replace(",", ".") }; });
     bindAutoSave(el.forecastLon, function (i) { return { forecast_lon: i.value.trim().replace(",", ".") }; });
+    bindAutoSave(el.ccuSensorChannels, function (i) { return { ccu_sensor_channels: i.value.trim() }; });
+    bindAutoSave(el.ccuSensorTitle, function (i) { return { ccu_sensor_title: i.value.trim() }; });
+    bindAutoSave(el.ccuSensorAlertEnabled, function (i) { return { ccu_sensor_alert_enabled: i.checked }; });
+    bindAutoSave(el.ccuSensorAlertAfter, function (i) { return { ccu_sensor_alert_after: i.value.trim() || "20:00" }; });
+    bindAutoSave(el.ccuSensorAlertOpenMin, function (i) {
+        return { ccu_sensor_alert_open_min: Number(i.value.trim() || 0) };
+    });
     bindAutoSave(el.renaultUser, function (i) { return { renault_user: i.value.trim() }; });
     bindAutoSave(el.renaultVin, function (i) {
         var v = i.value.trim().toUpperCase();

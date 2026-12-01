@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import ssl
@@ -22,7 +23,7 @@ import sys
 import tempfile
 import threading
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -541,6 +542,30 @@ def wait_until(predicate, timeout: float = 8.0) -> bool:
     return False
 
 
+def force_local_time(hour: int, minute: int = 0) -> tuple[str, datetime]:
+    """Return a fixed POSIX TZ string and the matching local datetime.
+
+    The TZ value shifts the wall clock for a child process without touching
+    the system clock, which makes the CCU alert window deterministic in tests.
+    """
+    now_utc = datetime.now(timezone.utc)
+    utc_min = now_utc.hour * 60 + now_utc.minute
+    delta = (hour * 60 + minute) - utc_min
+    if delta > 720:
+        delta -= 1440
+    elif delta < -720:
+        delta += 1440
+    offset = -delta
+    if offset >= 0:
+        sign = ""
+    else:
+        sign = "-"
+        offset = -offset
+    offset_h, offset_m = divmod(offset, 60)
+    tz_value = f"XXX{sign}{offset_h}" + (f":{offset_m:02d}" if offset_m else "")
+    return tz_value, now_utc + timedelta(minutes=delta)
+
+
 def run_notify(addon: Path, *args: str, timeout: float = 20) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     env["SMA_MONITOR_ENV"] = str(addon / ".env")
@@ -907,6 +932,39 @@ def main() -> int:
                 failures,
             )
 
+        print("\n10e. --message and NOTIFY_CUSTOM_TEXT dispatch one-off alerts")
+        signal_state.reset_requests()
+        result = run_notify(addon4, "--message", "Sentinella: custom --message test")
+        check(result.returncode == 0, f"--message exits 0 (got {result.returncode})", failures)
+        check(
+            wait_until(lambda: bool(signal_state.signal_requests)),
+            "custom --message request received",
+            failures,
+        )
+        if signal_state.signal_requests:
+            query = parse_qs(urlparse(signal_state.signal_requests[0]).query)
+            check(query.get("text", [""])[0] == "Sentinella: custom --message test",
+                  "custom --message text passed verbatim", failures)
+
+        signal_state.reset_requests()
+        custom_env = os.environ.copy()
+        custom_env["SMA_MONITOR_ENV"] = str(addon4 / ".env")
+        custom_env["NOTIFY_CUSTOM_TEXT"] = "Sentinella: custom env test"
+        result = subprocess.run(
+            [str(addon4 / "lib" / "notify_signal.sh")],
+            env=custom_env, capture_output=True, text=True, timeout=20,
+        )
+        check(result.returncode == 0, f"NOTIFY_CUSTOM_TEXT exits 0 (got {result.returncode})", failures)
+        check(
+            wait_until(lambda: bool(signal_state.signal_requests)),
+            "NOTIFY_CUSTOM_TEXT request received",
+            failures,
+        )
+        if signal_state.signal_requests:
+            query = parse_qs(urlparse(signal_state.signal_requests[0]).query)
+            check(query.get("text", [""])[0] == "Sentinella: custom env test",
+                  "NOTIFY_CUSTOM_TEXT text passed verbatim", failures)
+
         print("\n11. setup_variables.sh builds the ReGa payload")
         rega_state.reset_requests()
         env = os.environ.copy()
@@ -1089,6 +1147,7 @@ def main() -> int:
             lines.append(line)
         env5.write_text("\n".join(lines) + "\n")
         sma_state.soc = 90
+        wait_until(lambda: not (addon4 / "state" / ".lock").exists(), timeout=5.0)
         result = run_check(addon5)
         check(result.returncode == 0, "run without Signal credentials exits 0", failures)
         check(
@@ -3309,7 +3368,7 @@ if (!cardDe.innerHTML.includes("PV-PROGNOSE") || !cardDe.innerHTML.includes("SON
         (pm_addon / "state" / "plugins").mkdir(parents=True)
         pm_cards = pm_addon / "state" / "plugins"
         pm_env = pm_addon / "config" / "plugins.env"
-        all_ids = {"10_ccu_health", "15_weather", "20_renault_zoe", "30_forecast_solar"}
+        all_ids = {"10_ccu_health", "15_weather", "20_renault_zoe", "30_forecast_solar", "40_ccu_sensors"}
 
         def pm_post(payload: str, **extra: str) -> subprocess.CompletedProcess:
             env = os.environ.copy()
@@ -3330,6 +3389,7 @@ if (!cardDe.innerHTML.includes("PV-PROGNOSE") || !cardDe.innerHTML.includes("SON
             "15_weather": True,
             "20_renault_zoe": False,
             "30_forecast_solar": False,
+            "40_ccu_sensors": False,
         }
         check(pm_get.get("plugins") == expected_defaults,
               f"clean defaults enable only CCU3 Health and Weather (got {pm_get.get('plugins')})", failures)
@@ -3758,6 +3818,408 @@ if (JSON.stringify(allOn) !== JSON.stringify(["ccu_health","weather","forecast_s
         check(cfg_wf.get("forecast_az") == "-15", f"forecast_az persisted (got {cfg_wf.get('forecast_az')!r})", failures)
         check(cfg_wf.get("forecast_lat") == "51.96", f"forecast_lat persisted (got {cfg_wf.get('forecast_lat')!r})", failures)
         check(cfg_wf.get("forecast_lon") == "7.62", f"forecast_lon persisted (got {cfg_wf.get('forecast_lon')!r})", failures)
+
+        print("\n31. CCU3 Contact & Tilt Sensors plugin (40_ccu_sensors.sh), mock ReGaHSS & injection guard")
+        ccu_sens_plugin = ROOT / "plugins.d" / "40_ccu_sensors.sh"
+        ccu_sens_example = ROOT / "config" / "plugins" / "ccu_sensors.env.example"
+        check(ccu_sens_plugin.is_file(), "plugins.d/40_ccu_sensors.sh exists", failures)
+        check((ccu_sens_plugin.stat().st_mode & 0o777) == 0o755, "40_ccu_sensors.sh has mode 755", failures)
+        check(ccu_sens_example.is_file(), "config/plugins/ccu_sensors.env.example exists", failures)
+        sh_n_cs = subprocess.run(["sh", "-n", str(ccu_sens_plugin)], capture_output=True, text=True)
+        check(sh_n_cs.returncode == 0, "40_ccu_sensors.sh passes sh -n", failures)
+
+        cs_addon = tmp / "ccu_sensors_test"
+        cs_state = cs_addon / "state" / "plugins"
+        cs_cfg_dir = cs_addon / "config" / "plugins"
+        cs_state.mkdir(parents=True, exist_ok=True)
+        cs_cfg_dir.mkdir(parents=True, exist_ok=True)
+        cs_card = cs_state / "ccu_sensors.json"
+        cs_plugins_env = cs_addon / "config" / "plugins.env"
+        cs_env_file = cs_cfg_dir / "ccu_sensors.env"
+
+        # Disabled by default -> exits 0, writes no card
+        res_dis = subprocess.run(
+            [str(ccu_sens_plugin)],
+            env={**os.environ, "CCU_SENSORS_ADDON_DIR": str(cs_addon), "CCU_SENSORS_STATE_DIR": str(cs_state)},
+            capture_output=True, text=True, timeout=10,
+        )
+        check(res_dis.returncode == 0, "disabled 40_ccu_sensors.sh exits 0", failures)
+        check(not cs_card.exists(), "disabled 40_ccu_sensors.sh writes no card", failures)
+
+        # Mock ReGaHSS HTTP server for /rega.exe
+        mock_rega_state = {
+            "BidCos-RF.KEQ0000000:1": {"name": "Terrassentür", "state": "false", "ts": "2026-11-24 09:15:00", "lowbat": "false"},
+            "HmIP-RF.0000D000000000:1": {"name": "Garagentor", "state": "false", "ts": "2026-11-24 08:00:00", "lowbat": "false"},
+        }
+
+        class MockSensorRegaHandler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length).decode("utf-8", errors="replace")
+                lines = []
+                seen_idx = set()
+                # Parse each channel query generated by 40_ccu_sensors.sh
+                for m in re.finditer(r'SENSOR\|(\d+)\|', body):
+                    idx = m.group(1)
+                    if idx in seen_idx:
+                        continue
+                    seen_idx.add(idx)
+                    # Determine whether explicit or short auto-detect
+                    m_exp = re.search(rf'dpS{idx}=dom\.GetObject\("((?:BidCos-RF|HmIP-RF)\.[^"]+)\.STATE"\)', body)
+                    m_short = re.search(rf'if{idx}="BidCos-RF";var dpS{idx}=dom\.GetObject\("BidCos-RF\.([^"]+)\.STATE"\)', body)
+                    if m_short:
+                        addr = m_short.group(1)
+                        if f"BidCos-RF.{addr}" in mock_rega_state:
+                            full = f"BidCos-RF.{addr}"
+                        elif f"HmIP-RF.{addr}" in mock_rega_state:
+                            full = f"HmIP-RF.{addr}"
+                        else:
+                            full = addr
+                    elif m_exp:
+                        full = m_exp.group(1)
+                    else:
+                        continue
+                    if full in mock_rega_state:
+                        d = mock_rega_state[full]
+                        lines.append(f"SENSOR|{idx}|{full}|{d['name']}|{d['state']}|{d['ts']}|{d['lowbat']}")
+                    else:
+                        lines.append(f"SENSOR|{idx}|{full}||MISSING||0")
+                resp = ("\n".join(lines) + "\n<xml><exec>/rega.exe</exec></xml>\n").encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+
+            def log_message(self, format, *args):
+                return
+
+        mock_rega_srv = ThreadingHTTPServer(("127.0.0.1", 0), MockSensorRegaHandler)
+        mock_rega_thread = threading.Thread(target=mock_rega_srv.serve_forever, daemon=True)
+        mock_rega_thread.start()
+        try:
+            mock_rega_url = f"http://127.0.0.1:{mock_rega_srv.server_address[1]}/rega.exe"
+            cs_plugins_env.write_text("PLUGIN_CCU_SENSORS='1'\n")
+
+            # 31a. Single-channel stat card (closed, DE)
+            cs_env_file.write_text('CCU_SENSOR_CHANNELS="BidCos-RF.KEQ0000000:1"\nCCU_SENSOR_TITLE=""\n')
+            cs_run_env = {
+                **os.environ,
+                "CCU_SENSORS_ADDON_DIR": str(cs_addon),
+                "CCU_SENSORS_STATE_DIR": str(cs_state),
+                "CCU_SENSORS_ENV": str(cs_env_file),
+                "SENTINELLA_PLUGINS_ENV": str(cs_plugins_env),
+                "CCU_REGA_URL": mock_rega_url,
+                "UI_LANGUAGE": "de",
+            }
+            r1 = subprocess.run([str(ccu_sens_plugin)], env=cs_run_env, capture_output=True, text=True, timeout=10)
+            check(r1.returncode == 0, "1-channel closed run exits 0", failures)
+            c1 = json.loads(cs_card.read_text())
+            check(c1.get("id") == "ccu_sensors", "card id is ccu_sensors", failures)
+            check(c1.get("layout") == "stat", f"1-channel layout is stat (got {c1.get('layout')})", failures)
+            check(c1.get("title") == "Terrassentür", f"1-channel title resolved from ReGa (got {c1.get('title')!r})", failures)
+            check(c1.get("status_color") == "green", "closed sensor has green status_color", failures)
+            check(c1.get("primary", {}).get("value") == "ZU", f"DE closed value is ZU (got {c1.get('primary', {}).get('value')!r})", failures)
+            sec1 = {m["label"]: m["value"] for m in c1.get("secondary_metrics", [])}
+            check(sec1.get("LETZTE ÄNDERUNG") == "2026-11-24 09:15:00", "DE timestamp metric matches", failures)
+            check(sec1.get("BATTERIE") == "OK", "DE battery metric is OK", failures)
+            check(sec1.get("KANAL") == "BidCos-RF.KEQ0000000:1", "DE channel metric matches", failures)
+
+            # 31b. Single-channel stat card (open + lowbat + title override, EN)
+            mock_rega_state["BidCos-RF.KEQ0000000:1"]["state"] = "true"
+            mock_rega_state["BidCos-RF.KEQ0000000:1"]["lowbat"] = "true"
+            cs_env_file.write_text('CCU_SENSOR_CHANNELS="BidCos-RF.KEQ0000000:1"\nCCU_SENSOR_TITLE="PATIO DOOR"\n')
+            cs_run_env["UI_LANGUAGE"] = "en"
+            subprocess.run([str(ccu_sens_plugin)], env=cs_run_env, capture_output=True, text=True, timeout=10)
+            c2 = json.loads(cs_card.read_text())
+            check(c2.get("title") == "PATIO DOOR", f"CCU_SENSOR_TITLE overrides title (got {c2.get('title')!r})", failures)
+            check(c2.get("status_color") == "red", "open sensor has red status_color", failures)
+            check(c2.get("primary", {}).get("value") == "OPEN", "EN open value is OPEN", failures)
+            sec2 = {m["label"]: m["value"] for m in c2.get("secondary_metrics", [])}
+            check(sec2.get("BATTERY") == "LOW", f"EN lowbat is LOW (got {sec2.get('BATTERY')!r})", failures)
+
+            # 31c. HmIP-RF fallback for short address (no prefix)
+            cs_env_file.write_text('CCU_SENSOR_CHANNELS="0000D000000000:1"\nCCU_SENSOR_TITLE=""\n')
+            subprocess.run([str(ccu_sens_plugin)], env=cs_run_env, capture_output=True, text=True, timeout=10)
+            c3 = json.loads(cs_card.read_text())
+            check(c3.get("title") == "Garagentor", f"HmIP-RF fallback resolved channel name (got {c3.get('title')!r})", failures)
+            sec3 = {m["label"]: m["value"] for m in c3.get("secondary_metrics", [])}
+            check(sec3.get("CHANNEL") == "HmIP-RF.0000D000000000:1", f"HmIP-RF fallback resolved full addr (got {sec3.get('CHANNEL')!r})", failures)
+
+            # 31d. Multi-channel list layout (1 open + 1 closed)
+            cs_env_file.write_text('CCU_SENSOR_CHANNELS="BidCos-RF.KEQ0000000:1,0000D000000000:1"\nCCU_SENSOR_TITLE=""\n')
+            cs_run_env["UI_LANGUAGE"] = "de"
+            subprocess.run([str(ccu_sens_plugin)], env=cs_run_env, capture_output=True, text=True, timeout=10)
+            c4 = json.loads(cs_card.read_text())
+            check(c4.get("layout") == "list", f"multi-channel layout is list (got {c4.get('layout')})", failures)
+            check(c4.get("status_badge") == "1 OFFEN", f"multi-channel badge is '1 OFFEN' (got {c4.get('status_badge')!r})", failures)
+            check(c4.get("status_color") == "red", "multi-channel with 1 open is red", failures)
+            sec4 = {m["label"]: m["value"] for m in c4.get("secondary_metrics", [])}
+            check(sec4.get("Terrassentür") == "OFFEN", "list row 1 shows OFFEN", failures)
+            check(sec4.get("Garagentor") == "ZU", "list row 2 shows ZU", failures)
+
+            # Multi-channel all closed -> ALLE ZU (green)
+            mock_rega_state["BidCos-RF.KEQ0000000:1"]["state"] = "false"
+            subprocess.run([str(ccu_sens_plugin)], env=cs_run_env, capture_output=True, text=True, timeout=10)
+            c5 = json.loads(cs_card.read_text())
+            check(c5.get("status_badge") == "ALLE ZU", f"all closed badge is 'ALLE ZU' (got {c5.get('status_badge')!r})", failures)
+            check(c5.get("status_color") == "green", "all closed list card is green", failures)
+
+            # 31e. Stateful open-incident Signal alerts (window + dedupe + reset)
+            (cs_addon / "lib").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / "lib" / "notify_signal.sh", cs_addon / "lib" / "notify_signal.sh")
+            (cs_addon / "lib" / "notify_signal.sh").chmod(0o700)
+            cs_notify_env = cs_addon / ".env"
+            cs_notify_env.write_text(
+                'SIGNAL_ENABLED="true"\n'
+                f'SIGNAL_PHONE="{DEFAULT_UUID}"\n'
+                'SIGNAL_APIKEY="test-key"\n'
+                f'SIGNAL_API_URL="http://127.0.0.1:{signal_port}/signal"\n'
+                'SIGNAL_TIMEOUT="5"\n'
+                'SIGNAL_RETRIES="1"\n'
+            )
+            cs_alert_state = cs_state / ".ccu_sensors_alert_state"
+            cs_env_file.write_text(
+                'CCU_SENSOR_CHANNELS="HmIP-RF.0000D000000000:1"\n'
+                'CCU_SENSOR_TITLE=""\n'
+                'CCU_SENSOR_ALERT_ENABLED=true\n'
+                'CCU_SENSOR_ALERT_AFTER="20:00"\n'
+                'CCU_SENSOR_ALERT_OPEN_MIN=0\n'
+                'CCU_SENSOR_ALERT_NOTIFY_CLOSE=false\n'
+            )
+            cs_run_env["UI_LANGUAGE"] = "de"
+            cs_run_env["SMA_MONITOR_ENV"] = str(cs_notify_env)
+            mock_rega_state["HmIP-RF.0000D000000000:1"]["state"] = "true"
+
+            tz_before, local_before = force_local_time(19, 30)
+            mock_rega_state["HmIP-RF.0000D000000000:1"]["ts"] = (
+                local_before.strftime("%Y-%m-%d 19:14:00")
+            )
+            signal_state.reset_requests()
+            cs_alert_state.unlink(missing_ok=True)
+            subprocess.run(
+                [str(ccu_sens_plugin)], env={**cs_run_env, "TZ": tz_before},
+                capture_output=True, text=True, timeout=15,
+            )
+            check(not signal_state.signal_requests,
+                  "open sensor before alert window sends no Signal message", failures)
+            check(not cs_alert_state.exists(),
+                  "no alert marker before alert window", failures)
+
+            tz_after, local_after = force_local_time(20, 30)
+            mock_rega_state["HmIP-RF.0000D000000000:1"]["ts"] = (
+                local_after.strftime("%Y-%m-%d 20:14:00")
+            )
+            signal_state.reset_requests()
+            subprocess.run(
+                [str(ccu_sens_plugin)], env={**cs_run_env, "TZ": tz_after},
+                capture_output=True, text=True, timeout=15,
+            )
+            check(len(signal_state.signal_requests) == 1,
+                  f"open sensor inside window sends one Signal message (got {len(signal_state.signal_requests)})",
+                  failures)
+            check(cs_alert_state.exists(), "alert marker persisted after dispatch", failures)
+            if signal_state.signal_requests:
+                q_alert = parse_qs(urlparse(signal_state.signal_requests[0]).query)
+                alert_text = q_alert.get("text", [""])[0]
+                check(alert_text == "Sentinella: Garagentor ist seit 20:14 offen.",
+                      f"alert message contains sensor name and open time (got {alert_text!r})",
+                      failures)
+
+            subprocess.run(
+                [str(ccu_sens_plugin)], env={**cs_run_env, "TZ": tz_after},
+                capture_output=True, text=True, timeout=15,
+            )
+            check(len(signal_state.signal_requests) == 1,
+                  "repeated poll while open does not duplicate the alert", failures)
+
+            mock_rega_state["HmIP-RF.0000D000000000:1"]["state"] = "false"
+            subprocess.run(
+                [str(ccu_sens_plugin)], env={**cs_run_env, "TZ": tz_after},
+                capture_output=True, text=True, timeout=15,
+            )
+            check(not cs_alert_state.exists(), "alert marker cleared after sensor closes", failures)
+            check(len(signal_state.signal_requests) == 1,
+                  "closing without notify-close sends no extra message", failures)
+        finally:
+            mock_rega_srv.shutdown()
+            mock_rega_srv.server_close()
+
+        # 31e. plugin_manager.cgi clears .disabled & pre-seeds SETUP card on enable
+        pm_cs_addon = tmp / "pm_ccu_sensors"
+        (pm_cs_addon / "state" / "plugins").mkdir(parents=True)
+        (pm_cs_addon / "plugins.d").mkdir(parents=True)
+        disabled_marker = pm_cs_addon / "plugins.d" / "40_ccu_sensors.sh.disabled"
+        disabled_marker.write_text("")
+        cs_enable_payload = '{"id":"40_ccu_sensors","enabled":true}'
+        res_pm_cs = subprocess.run(
+            ["sh", str(ROOT / "web" / "api" / "plugin_manager.cgi")],
+            input=cs_enable_payload,
+            env={
+                **os.environ,
+                "REQUEST_METHOD": "POST",
+                "CONTENT_TYPE": "application/json",
+                "CONTENT_LENGTH": str(len(cs_enable_payload)),
+                "SMA_MONITOR_ADDON_DIR": str(pm_cs_addon),
+            },
+            capture_output=True, text=True, timeout=10,
+        )
+        st_pm_cs, pm_cs_json = parse_cgi(res_pm_cs)
+        check(pm_cs_json.get("ok") is True and pm_cs_json["plugins"].get("40_ccu_sensors") is True,
+              "plugin_manager.cgi enables 40_ccu_sensors", failures)
+        check(not disabled_marker.exists(), "plugin_manager.cgi clears .disabled marker on enable", failures)
+        seeded_card = pm_cs_addon / "state" / "plugins" / "ccu_sensors.json"
+        check(seeded_card.is_file(), "plugin_manager.cgi pre-seeds ccu_sensors.json on enable", failures)
+        if seeded_card.is_file():
+            sc = json.loads(seeded_card.read_text())
+            check(sc.get("status_badge") == "SETUP", f"pre-seeded card has SETUP badge (got {sc.get('status_badge')!r})", failures)
+
+        # 31f. config.cgi persistence & ReGa injection rejection
+        st_cs_post, res_cs_post = parse_cgi(run_cgi(
+            notif_addon, "POST", "settings",
+            body=json.dumps({
+                "ccu_sensor_channels": "BidCos-RF.KEQ0000000:1, HmIP-RF.0000D000000000:1",
+                "ccu_sensor_title": "Fenster",
+                "ccu_sensor_alert_enabled": True,
+                "ccu_sensor_alert_after": "21:30",
+                "ccu_sensor_alert_open_min": 15,
+            }),
+        ))
+        check(st_cs_post == "200 OK", f"POST ccu_sensor settings returns 200 (got {st_cs_post})", failures)
+        check(res_cs_post.get("ccu_sensor_channels") == "BidCos-RF.KEQ0000000:1,HmIP-RF.0000D000000000:1",
+              f"ccu_sensor_channels normalized & persisted (got {res_cs_post.get('ccu_sensor_channels')!r})", failures)
+        check(res_cs_post.get("ccu_sensor_title") == "Fenster", "ccu_sensor_title persisted", failures)
+        check(res_cs_post.get("ccu_sensor_alert_enabled") is True,
+              "ccu_sensor_alert_enabled persisted", failures)
+        check(res_cs_post.get("ccu_sensor_alert_after") == "21:30",
+              f"ccu_sensor_alert_after persisted (got {res_cs_post.get('ccu_sensor_alert_after')!r})", failures)
+        check(res_cs_post.get("ccu_sensor_alert_open_min") == 15,
+              f"ccu_sensor_alert_open_min persisted (got {res_cs_post.get('ccu_sensor_alert_open_min')!r})", failures)
+
+        for inj_payload, inj_label in [
+            ('{"ccu_sensor_channels": "BidCos-RF.KEQ0000000:1\\\");system.Exec(\\\"id\\\");"}', "ReGa quote+exec injection"),
+            ('{"ccu_sensor_channels": "KEQ0000000:1;rm -rf /"}', "semicolon injection"),
+            ('{"ccu_sensor_channels": "$(id):1"}', "subshell injection"),
+            ('{"ccu_sensor_channels": "BidCos-RF.KEQ0000000"}', "missing channel index"),
+            ('{"ccu_sensor_title": "Bad\\"Title"}', "quote in ccu_sensor_title"),
+            ('{"ccu_sensor_alert_after": "25:00"}', "invalid alert time"),
+            ('{"ccu_sensor_alert_after": "8:00"}', "non-padded alert time"),
+            ('{"ccu_sensor_alert_open_min": 1441}', "alert delay above 1440"),
+            ('{"ccu_sensor_alert_open_min": -1}', "negative alert delay"),
+            ('{"ccu_sensor_alert_enabled": "maybe"}', "invalid alert boolean"),
+        ]:
+            st_inj, res_inj = parse_cgi(run_cgi(notif_addon, "POST", "settings", body=inj_payload))
+            check(st_inj == "400 Bad Request" and res_inj.get("ok") is False,
+                  f"config.cgi rejects {inj_label} (got {st_inj})", failures)
+
+        # Verify UI wiring
+        check('id="plugin-toggle-40_ccu_sensors"' in html_text, "index.html has 40_ccu_sensors toggle", failures)
+        check('id="ccu-sensor-channels"' in html_text, "index.html has ccu-sensor-channels input", failures)
+        check('id="ccu-sensor-title"' in html_text, "index.html has ccu-sensor-title input", failures)
+        check('id="ccu-sensor-alert-enabled"' in html_text, "index.html has ccu-sensor-alert-enabled toggle", failures)
+        check('id="ccu-sensor-alert-after"' in html_text and 'type="time"' in html_text,
+              "index.html has CCU alert time input", failures)
+        check('id="ccu-sensor-alert-open-min"' in html_text,
+              "index.html has CCU minimum-open-minutes input", failures)
+        check("CCU3 Sensoren" in app_js_text and "CCU3 Sensors" in app_js_text,
+              "app.js has EN & DE labels for CCU3 Sensors", failures)
+        check("ccuSensorAlertAfter" in app_js_text and "ccu_sensor_alert_after" in app_js_text,
+              "app.js wires the CCU alert window setting", failures)
+
+        print("\n32. Time-based history retention & CCU3 rc.d cron persistence")
+        # 32a. History retention: 24h window, custom HISTORY_WINDOW_HOURS, and 720-entry cap
+        hist_addon = make_addon(tmp, sma_port, rega_port, name="hist_addon")
+        hist_state = hist_addon / "state"
+        hist_state.mkdir(parents=True, exist_ok=True)
+        hist_csv = hist_state / "history.csv"
+        now_ts = int(time.time())
+        stale_25h = now_ts - 90000
+        stale_24h_plus = now_ts - 86405
+        fresh_1h = now_ts - 3600
+        fresh_10m = now_ts - 600
+        hist_csv.write_text(
+            f"{stale_25h},40\n"
+            f"{stale_24h_plus},45\n"
+            f"{fresh_1h},80\n"
+            f"{fresh_10m},85\n"
+        )
+        hist_csv.chmod(0o600)
+        with sma_state.lock:
+            sma_state.soc = 88
+        res_hist = run_check(hist_addon)
+        check(res_hist.returncode == 0, f"history retention run exits 0 (got {res_hist.returncode})", failures)
+        kept_lines = [ln for ln in hist_csv.read_text().splitlines() if ln.strip()]
+        kept_ts = [int(ln.split(",")[0]) for ln in kept_lines]
+        check(stale_25h not in kept_ts and stale_24h_plus not in kept_ts,
+              "stale entries older than 24h pruned from history.csv", failures)
+        check(fresh_1h in kept_ts and fresh_10m in kept_ts,
+              "fresh entries within 24h retained in history.csv", failures)
+        check(len(kept_lines) == 3, f"history.csv has 3 entries after pruning (got {len(kept_lines)})", failures)
+        check(not (hist_state / "history.csv.tmp").exists() and not (hist_state / "history.csv.tail.tmp").exists(),
+              "atomic history write leaves no .tmp files behind", failures)
+        st_hist = read_status(hist_addon)
+        st_hist_ts = [p["t"] for p in st_hist.get("history", [])]
+        check(stale_25h not in st_hist_ts and fresh_1h in st_hist_ts and len(st_hist_ts) == 3,
+              "status.json history matches pruned 24h window", failures)
+
+        # Custom HISTORY_WINDOW_HOURS=2 prunes entries older than 2h
+        env_path = hist_addon / ".env"
+        env_path.write_text(env_path.read_text() + 'HISTORY_WINDOW_HOURS="2"\n')
+        now_ts2 = int(time.time())
+        stale_3h = now_ts2 - 10800
+        fresh_30m = now_ts2 - 1800
+        hist_csv.write_text(f"{stale_3h},50\n{fresh_30m},82\n")
+        res_hist2 = run_check(hist_addon)
+        check(res_hist2.returncode == 0, "custom HISTORY_WINDOW_HOURS=2 run exits 0", failures)
+        kept_ts2 = [int(ln.split(",")[0]) for ln in hist_csv.read_text().splitlines() if ln.strip()]
+        check(stale_3h not in kept_ts2 and fresh_30m in kept_ts2,
+              "HISTORY_WINDOW_HOURS=2 prunes 3h-old entry and keeps 30m-old entry", failures)
+
+        # 720-entry cap on fresh entries
+        env_path.write_text(env_path.read_text().replace('HISTORY_WINDOW_HOURS="2"\n', 'HISTORY_WINDOW_HOURS="24"\n'))
+        now_ts3 = int(time.time())
+        seed_725 = "".join(f"{now_ts3 - 800 + i},{i % 101}\n" for i in range(725))
+        hist_csv.write_text(seed_725)
+        res_hist3 = run_check(hist_addon)
+        check(res_hist3.returncode == 0, "720-cap run exits 0", failures)
+        cap_lines = [ln for ln in hist_csv.read_text().splitlines() if ln.strip()]
+        check(len(cap_lines) == 720, f"history.csv capped at 720 entries (got {len(cap_lines)})", failures)
+        st_cap = read_status(hist_addon)
+        check(len(st_cap.get("history", [])) == 720,
+              f"status.json history capped at 720 entries (got {len(st_cap.get('history', []))})", failures)
+        check(int(cap_lines[0].split(",")[0]) == now_ts3 - 800 + 6,
+              "720-cap drops oldest entries and keeps newest", failures)
+
+        # 32b. rc.d/sentinella idempotent cron restoration & deploy.sh wiring
+        rcd_script = ROOT / "rc.d" / "sentinella"
+        check(rcd_script.is_file(), "rc.d/sentinella exists", failures)
+        check(bool(rcd_script.stat().st_mode & 0o111), "rc.d/sentinella is executable", failures)
+        cron_file = tmp / "crontabs" / "root"
+        cron_file.parent.mkdir(parents=True, exist_ok=True)
+        cron_file.write_text("# existing system cron\n0 3 * * * /sbin/reboot\n")
+        rcd_env = {
+            **os.environ,
+            "SENTINELLA_CRON_FILE": str(cron_file),
+            "SENTINELLA_ADDON_DIR": "/usr/local/addons/sentinella",
+        }
+        res_rcd1 = subprocess.run([str(rcd_script), "start"], env=rcd_env, capture_output=True, text=True, timeout=10)
+        check(res_rcd1.returncode == 0, f"rc.d/sentinella start exits 0 (got {res_rcd1.returncode})", failures)
+        cron_text1 = cron_file.read_text()
+        expected_cron = "*/2 * * * * /usr/local/addons/sentinella/bin/check_soc.sh >/dev/null 2>&1"
+        check(cron_text1.count(expected_cron) == 1,
+              "rc.d/sentinella start restores missing cron entry", failures)
+        check("0 3 * * * /sbin/reboot" in cron_text1,
+              "rc.d/sentinella start preserves existing cron entries", failures)
+
+        res_rcd2 = subprocess.run([str(rcd_script), "start"], env=rcd_env, capture_output=True, text=True, timeout=10)
+        check(res_rcd2.returncode == 0, "second rc.d/sentinella start exits 0", failures)
+        cron_text2 = cron_file.read_text()
+        check(cron_text2.count(expected_cron) == 1,
+              "rc.d/sentinella start does not duplicate existing cron entry", failures)
+        deploy_text = (ROOT / "deploy.sh").read_text()
+        check('install -m 755 "$ROOT/rc.d/sentinella"' in deploy_text
+              and "/usr/local/etc/config/rc.d" in deploy_text,
+              "deploy.sh stages and installs rc.d/sentinella with mode 755", failures)
 
 
     finally:

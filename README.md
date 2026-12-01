@@ -15,7 +15,8 @@ Sentinella is a POSIX-shell monitoring platform for CCU3 and RaspberryMatic. A s
 5. **EV telemetry** (Renault E-Tech): SoC, range, plug status, charging state, odometer for Zoe, Megane, and R5.
 6. **Weather and PV outlook**: keyless Open-Meteo weather and an optional experimental forecast.solar yield outlook.
 7. **Stateful push alerts**: Signal / CallMeBot with hysteresis, per-event cooldowns, and first-run silence.
-8. **Plugin manager & configurable Hero Tile**: WebUI toggles with instant auto-save; choose `auto`, `sma`, `ccu`, or `shelly` as the primary Hero Tile.
+8. **CCU3 contact & tilt sensors**: local BidCos-RF / HmIP-RF polling via ReGaHSS (zero RF Duty Cycle) with optional night-window Signal alerts.
+9. **Plugin manager & configurable Hero Tile**: WebUI toggles with instant auto-save; choose `auto`, `sma`, `ccu`, or `shelly` as the primary Hero Tile.
 
 | Module | Default | Data | Source |
 |---|---|---|---|
@@ -26,6 +27,7 @@ Sentinella is a POSIX-shell monitoring platform for CCU3 and RaspberryMatic. A s
 | **Shelly EM** (`25_shelly_em.sh`) | disabled until configured | Grid power, phase telemetry, energy counters | Shelly Gen1 & Gen2/Pro local HTTP |
 | **PV Forecast** (`30_forecast_solar.sh`) | disabled (experimental) | Today and tomorrow yield in `kWh` and `kWh/kWp` | forecast.solar, no API key |
 | **Dynamic Tariff** (`35_tibber.sh`) | disabled until enabled | Hourly electricity price, min/max/avg | aWATTar (DE/AT, no key) or Tibber |
+| **CCU3 Sensors** (`40_ccu_sensors.sh`) | disabled until configured | Contact/tilt state, battery, last change, night alerts | Local ReGaHSS (`127.0.0.1:8181/rega.exe`, 0% RF) |
 
 Sentinella supports **CCU-Only Mode** (`SMA_IP` optional, or `SMA_ENABLED=0` to pause SMA polling while keeping credentials, hiding battery tiles **03** and **04**) and a **Configurable Hero Tile** (`HERO_SOURCE`: `auto`, `sma`, `ccu`, `shelly`) with instant auto-save in the Settings Drawer. All state and JSON writes use atomic `.tmp` + `mv -f`.
 
@@ -51,14 +53,15 @@ Poll-time plugin execution is gated by `SENTINELLA_RUN_PLUGINS=1` in the environ
 │                                      │   sentinella/                         │
 │ ├── bin/check_soc.sh (cron */2 min)  │ ├── index.html, style.css, app.js     │
 │ ├── lib/notify_signal.sh (detached)  │ ├── status.json (atomic snapshot)     │
-│ ├── plugins.d/                       │ └── api/                              │
-│ │   ├── 10_ccu_health.sh             │     ├── config.cgi & settings.cgi     │
-│ │   ├── 15_weather.sh                │     ├── plugin_manager.cgi            │
-│ │   ├── 20_renault_zoe.sh            │     ├── plugins.cgi (JSON validator)  │
-│ │   ├── 25_shelly_em.sh              │     ├── action_zoe.cgi (HVAC off)     │
-│ │   ├── 30_forecast_solar.sh         │     ├── test_signal.cgi               │
-│ │   └── 35_tibber.sh                 │     ├── test_renault.cgi              │
-│ ├── config/ (mode 600 secrets)       │     └── update_check.cgi              │
+│ ├── rc.d/sentinella (boot cron hook) │ └── api/                              │
+│ ├── plugins.d/                       │     ├── config.cgi & settings.cgi     │
+│ │   ├── 10_ccu_health.sh             │     ├── plugin_manager.cgi            │
+│ │   ├── 15_weather.sh                │     ├── plugins.cgi (JSON validator)  │
+│ │   ├── 20_renault_zoe.sh            │     ├── action_zoe.cgi (HVAC off)     │
+│ │   ├── 25_shelly_em.sh              │     ├── test_signal.cgi               │
+│ │   ├── 30_forecast_solar.sh         │     ├── test_renault.cgi              │
+│ │   ├── 35_tibber.sh                 │     └── update_check.cgi              │
+│ │   └── 40_ccu_sensors.sh            │                                       │
 │ │   ├── config.env                   │                                       │
 │ │   ├── plugins.env (enable flags)   │                                       │
 │ │   └── plugins/*.env                │                                       │
@@ -83,8 +86,8 @@ Measured with `BENCHMARK_RUNS=20 ./tools/benchmark_footprint.sh` on the developm
 
 | Metric | Measured / bound | Guard | Status |
 | :--- | :---: | :---: | :---: |
-| **Release tarball** (`sentinella-<version>.tar.gz`) | **111 KB** (112,806 B) | `<= 200 KB` | Informational |
-| **Installed add-on footprint** | **258 KB** (263,399 B) | `<= 400 KB` | **PASS** |
+| **Release tarball** (`sentinella-<version>.tar.gz`) | **121 KB** | `<= 200 KB` | Informational |
+| **Installed add-on footprint** | **293 KB** | `<= 400 KB` | **PASS** |
 | **Core execution** (`bin/check_soc.sh --dry-run`) | **17 ms** (5-run average) | `<= 150 ms` | **PASS** |
 | **Plugin execution** (`plugins.d/20_renault_zoe.sh`) | **28 ms** (5-run average) | `<= 250 ms` | **PASS** |
 | **Peak process RSS** | **~1.2 MB** on ash (< 0.25% of 1 GB) | `<= 2.5 MB` | **PASS** |
@@ -118,7 +121,7 @@ Build the HomeMatic add-on archive, including `update_script` and `rc.d/sentinel
 
 ```sh
 ./tools/build_addon.sh
-# Outputs: dist/sentinella-1.2.0.tar.gz
+# Outputs: dist/sentinella-1.3.0.tar.gz
 ```
 
 Upload the archive in the CCU3 WebUI under **Settings → Control Panel → Additional Software**, or deploy over SSH with `./deploy.sh`.
@@ -155,11 +158,13 @@ The cron entry (`crontab -e`, see [`examples/crontab.txt`](examples/crontab.txt)
 */2 * * * * /usr/local/addons/sentinella/bin/check_soc.sh >/dev/null 2>&1
 ```
 
+`deploy.sh` (unless `--skip-cron` is passed) also installs `rc.d/sentinella` to `/usr/local/etc/config/rc.d/sentinella` so CCU3 reboots and firmware updates idempotently restore `*/2 * * * * /usr/local/addons/sentinella/bin/check_soc.sh`.
+
 ## Dashboard and settings
 
 Open `http://<ccu-ip>/addons/sentinella/` (`?demo=1` loads preview data locally).
 
-The dashboard refreshes `status.json` every 30 seconds and shows the selected Hero Tile, telemetry details, SoC history & system register (when SMA is active), and plugin cards in a responsive 3-column desktop grid in section **05 Extensions**. The settings drawer manages `HERO_SOURCE`, SMA enablement, thresholds, Signal onboarding, inverter credentials, Shelly EM, dynamic tariffs, Renault access, and plugin toggles. Language changes apply immediately and persist through `api/config.cgi`.
+The dashboard refreshes `status.json` every 30 seconds and shows the selected Hero Tile, telemetry details, SoC history & system register (when SMA is active), and plugin cards in a responsive 3-column desktop grid in section **05 Extensions**. The SoC history SVG chart is gap-aware and breaks the line when consecutive samples are more than `900` s (15 minutes) apart. The settings drawer manages `HERO_SOURCE`, SMA enablement, thresholds, Signal onboarding, inverter credentials, Shelly EM, dynamic tariffs, CCU3 Sensors, Renault access, and plugin toggles. Language changes apply immediately and persist through `api/config.cgi`.
 
 `status.json` schema:
 
@@ -244,6 +249,7 @@ If `state/signal` is missing and the first reading lands between `THRESHOLD_RESE
 | `THRESHOLD_RESET` | `90` | Set the signal `false` at or below this SoC |
 | `UI_LANGUAGE` | `en` | `en` or `de` for the UI, plugin cards, and default Signal texts |
 | `HERO_SOURCE` | `auto` | Primary Hero Tile: `auto`, `sma`, `ccu`, or `shelly` |
+| `HISTORY_WINDOW_HOURS` | `24` | Rolling SoC history window in hours (`86400` s default, capped at `720` entries, atomic writes) |
 
 ### Signal notifications
 
@@ -279,6 +285,21 @@ Disabled by default; enable in the settings drawer. Supports Shelly EM (Gen1 `/s
 ### Dynamic Tariff (`35_tibber.sh`)
 
 Disabled by default; enable in the settings drawer. Uses aWATTar (`awattar_de` or `awattar_at`) with zero configuration, or Tibber when `TIBBER_TOKEN` is set in `config/plugins/tibber.env`. Optional `TARIFF_SURCHARGE_CT` adds grid fees/taxes in `ct/kWh`.
+
+### CCU3 Contact & Tilt Sensors (`40_ccu_sensors.sh`)
+
+Disabled by default; enable and configure in the settings drawer or `config/plugins/ccu_sensors.env` (see [`config/plugins/ccu_sensors.env.example`](config/plugins/ccu_sensors.env.example)). Reads `BidCos-RF` and `HmIP-RF` contact/tilt sensors locally via ReGaHSS (`127.0.0.1:8181/rega.exe`) with zero RF Duty Cycle, rendering a `stat` card for a single channel or a `list` card for multiple channels.
+
+| Key | Default | Description |
+|---|---|---|
+| `CCU_SENSOR_CHANNELS` | - | Comma-separated channels (`BidCos-RF.<serial>:<ch>`, `HmIP-RF.<serial>:<ch>`, or `<serial>:<ch>` auto-detect) |
+| `CCU_SENSOR_TITLE` | - | Optional card title override (defaults to ReGa channel name for 1 sensor, or `CCU3 SENSORS` / `CCU3 SENSOREN`) |
+| `CCU_SENSOR_ALERT_ENABLED` | `false` | Send one Signal alert per open incident inside the night window |
+| `CCU_SENSOR_ALERT_AFTER` | `20:00` | Night alert window start (`HH:MM`; ends at `06:00` the next morning) |
+| `CCU_SENSOR_ALERT_OPEN_MIN` | `0` | Minimum open duration in minutes before alerting (`0..1440`; `0` alerts on the next poll) |
+| `CCU_SENSOR_ALERT_NOTIFY_CLOSE` | `false` | Send a short Signal confirmation when all sensors are closed again |
+
+The settings drawer exposes the plugin toggle, `CCU_SENSOR_CHANNELS`, `CCU_SENSOR_TITLE`, `CCU_SENSOR_ALERT_ENABLED`, `CCU_SENSOR_ALERT_AFTER`, and `CCU_SENSOR_ALERT_OPEN_MIN`.
 
 ### PV forecast (forecast.solar)
 
@@ -318,10 +339,11 @@ Save it as `plugins.d/40_example.sh`, run `chmod 755 plugins.d/40_example.sh`, e
 
 ```sh
 # Syntax checks
-sh -n bin/check_soc.sh lib/notify_signal.sh setup_variables.sh \
+sh -n bin/check_soc.sh lib/notify_signal.sh setup_variables.sh rc.d/sentinella \
       plugins.d/10_ccu_health.sh plugins.d/15_weather.sh \
       plugins.d/20_renault_zoe.sh plugins.d/25_shelly_em.sh \
       plugins.d/30_forecast_solar.sh plugins.d/35_tibber.sh \
+      plugins.d/40_ccu_sensors.sh \
       web/api/config.cgi web/api/plugin_manager.cgi web/api/plugins.cgi \
       web/api/action_zoe.cgi web/api/update_check.cgi \
       tools/benchmark_footprint.sh tools/build_addon.sh
