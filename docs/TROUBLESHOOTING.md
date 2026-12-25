@@ -251,13 +251,19 @@ The page was opened with `?demo=1`, or via `file://`. Open the normal CCU URL wi
 
 ### Plugin cards do not refresh after a cron run
 
-Poll-time plugin execution is opt-in. Add `SENTINELLA_RUN_PLUGINS=1` to the cron environment, for example:
+Enabled plugins run automatically during every `bin/check_soc.sh` cron run (including when the SMA read fails). If cards stay frozen:
 
-```
-*/2 * * * * SENTINELLA_RUN_PLUGINS=1 /usr/local/addons/sentinella/bin/check_soc.sh >/dev/null 2>&1
-```
-
-The installer runs each plugin once after deployment, so a missing refresh usually points to this variable rather than a broken plugin.
+1. Check that `SENTINELLA_RUN_PLUGINS=0` (or `false`/`off`/`no`) is not set in `/etc/crontabs/root` or your shell environment.
+2. Remember that cloud plugins throttle themselves during cron runs (`SENTINELLA_FROM_POLL=1`) to avoid API rate limits:
+   - `15_weather.sh`: `WEATHER_POLL_INTERVAL` (default `900` s)
+   - `20_renault_zoe.sh`: `RENAULT_POLL_INTERVAL` (default `900` s)
+   - `25_shelly_em.sh`: `SHELLY_INTERVAL` (default `60` s)
+   - `30_forecast_solar.sh`: `FORECAST_POLL_INTERVAL` (default `1800` s)
+   - `35_tibber.sh`: `TARIFF_INTERVAL` (default `900` s)
+   Local plugins (`10_ccu_health.sh`, `40_ccu_sensors.sh`) refresh on every two-minute cron run.
+3. Verify the crontab runs `check_soc.sh` every two minutes (`crontab -l` or `/etc/crontabs/root`).
+4. For Renault, check whether `state/plugins/.renault_rate_limited` exists (1-hour circuit breaker after an upstream HTTP 429 or lockout message).
+5. Run the plugin directly in the foreground (bypasses poll throttling) to inspect errors.
 
 ### A toggle does not persist
 

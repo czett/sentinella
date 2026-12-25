@@ -33,7 +33,7 @@ Sentinella supports **CCU-Only Mode** (`SMA_IP` optional, or `SMA_ENABLED=0` to 
 
 The plugin manager persists enable flags in `config/plugins.env` (`PLUGIN_<NAME>='0|1'`). Toggles in the settings drawer call `api/plugin_manager.cgi`, which accepts whitelisted IDs, writes the file atomically, and removes the card when a plugin is disabled. `web/app.js` filters the current card list immediately, without waiting for the next poll. Each plugin also honours a `.disabled` marker beside its script.
 
-Poll-time plugin execution is gated by `SENTINELLA_RUN_PLUGINS=1` in the environment of the cron job. The installer runs each plugin once after deployment so the dashboard is populated before the next poll. The dashboard itself is a zero-dependency CSS grid with light/dark themes, tabular monospace figures, and instant DE/EN switching.
+Enabled plugins run automatically on every `bin/check_soc.sh` poll, including when the SMA inverter read fails. Set `SENTINELLA_RUN_PLUGINS=0` in the cron environment to disable poll-time plugin execution. Cloud plugins throttle themselves per poll interval (`900` s for Weather, Renault E-Tech, and Dynamic Tariff; `1800` s for forecast.solar) while local plugins (`10_ccu_health.sh`, `40_ccu_sensors.sh`) run on every two-minute poll. Direct CLI runs, Settings saves, and plugin toggles bypass throttling. The dashboard itself is a zero-dependency CSS grid with light/dark themes, tabular monospace figures, and instant DE/EN switching.
 
 ## Architecture
 
@@ -78,7 +78,7 @@ Poll-time plugin execution is gated by `SENTINELLA_RUN_PLUGINS=1` in the environ
 3. A reading that is not an integer from `0` to `100` exits `1` and leaves the CCU3 variables untouched.
 4. `SV_Batterie_95_Signal` turns `true` at `THRESHOLD_TRIGGER` (default `95`), turns `false` at `THRESHOLD_RESET` (default `90`), and keeps its previous state inside the dead band.
 5. Both variables are written in one `tclrega.exe` call. `status.json` is published atomically, and a threshold edge dispatches `lib/notify_signal.sh` in the background.
-6. When `SENTINELLA_RUN_PLUGINS=1`, enabled plugins run after the status write. Each plugin writes one JSON card to `state/plugins/`.
+6. Unless `SENTINELLA_RUN_PLUGINS=0`, enabled plugins run after notifications are dispatched (and also if the SMA inverter read fails). Cloud plugins honour their poll intervals under `SENTINELLA_FROM_POLL=1`, and each plugin writes one JSON card to `state/plugins/`.
 
 ### Hardware corridor
 

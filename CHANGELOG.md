@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Cron Plugin Refresh Enabled by Default (`bin/check_soc.sh`)**: `run_plugins()` was previously gated behind opt-in `SENTINELLA_RUN_PLUGINS=1`, which neither `deploy.sh`, `rc.d/sentinella`, nor `examples/crontab.txt` configured. All plugins (including `40_ccu_sensors.sh` and `20_renault_zoe.sh`) now run automatically on every cron run unless explicitly disabled with `SENTINELLA_RUN_PLUGINS=0`.
+- **Plugins Continue on SMA Failure**: `bin/check_soc.sh` now executes `run_plugins()` before exiting `1` on failed or invalid inverter reads, and after dispatching Signal notifications on success so slow plugins cannot delay alerts.
+- **Immediate Refresh on Shelly / Tariff Settings Save (`web/api/config.cgi`)**: Saving Shelly EM or Dynamic Tariff settings now triggers `25_shelly_em.sh` / `35_tibber.sh` directly, matching weather, forecast, and sensor saves.
+
+### Added
+
+- **Per-Plugin Poll Interval Throttling**: During cron runs (`SENTINELLA_FROM_POLL=1`), cloud and interval-configured plugins skip redundant requests when their card exists and their stamp file is still fresh (`15_weather.sh`: `900` s via `WEATHER_POLL_INTERVAL`, `20_renault_zoe.sh`: `900` s via `RENAULT_POLL_INTERVAL`, `25_shelly_em.sh`: `60` s via `SHELLY_INTERVAL`, `30_forecast_solar.sh`: `1800` s via `FORECAST_POLL_INTERVAL`, `35_tibber.sh`: `900` s via `TARIFF_INTERVAL`). Direct CLI runs, Settings saves, plugin toggles, `--test`, and `SENTINELLA_FORCE_PLUGIN=1` bypass throttling. Local plugins (`10_ccu_health.sh`, `40_ccu_sensors.sh`) continue refreshing every two minutes.
+- **Integration Coverage**: Added section 33 in `tests/integration.py` covering default-on `run_plugins()`, `SENTINELLA_RUN_PLUGINS=0` opt-out, plugin execution on SMA failure, and `SENTINELLA_FROM_POLL=1` throttling across `20_renault_zoe.sh`, `15_weather.sh`, `30_forecast_solar.sh`, and `35_tibber.sh`.
+
 ## [1.3.0] - 2026-12-01
 
 ### Added

@@ -1,5 +1,7 @@
 # /etc/crontabs/root (CCU3 / RaspberryMatic)
-# Run the monitor every two minutes. The script sets its own PATH.
+# Run the monitor every two minutes. The script sets its own PATH and runs
+# enabled plugins automatically (cloud plugins throttle themselves per plugin
+# interval; set SENTINELLA_RUN_PLUGINS=0 to disable poll-time plugins).
 # Replace the add-on directory if you used deploy.sh --dir.
 
 */2 * * * * /usr/local/addons/sentinella/bin/check_soc.sh >/dev/null 2>&1

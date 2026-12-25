@@ -33,7 +33,7 @@ Sentinella unterstützt den **CCU-Only-Modus** (`SMA_IP` optional, oder `SMA_ENA
 
 Der Plugin-Manager speichert die Schalter in `config/plugins.env` (`PLUGIN_<NAME>='0|1'`). Die Schalter im Einstellungs-Menü rufen `api/plugin_manager.cgi` auf; der Endpunkt akzeptiert nur bekannte IDs, schreibt die Datei atomar und entfernt die Karte beim Deaktivieren. `web/app.js` filtert die aktuelle Kartenliste sofort, ohne auf den nächsten Lauf zu warten. Zusätzlich beachtet jedes Plugin eine `.disabled`-Datei neben dem Skript.
 
-Die Ausführung im Poll-Lauf wird über `SENTINELLA_RUN_PLUGINS=1` in der Cron-Umgebung freigeschaltet. Der Installer führt jedes Plugin nach der Installation einmal aus, damit das Dashboard vor dem nächsten Lauf gefüllt ist. Das Dashboard ist ein abhängigkeitsfreies CSS-Grid mit hellem und dunklem Design, tabellarischen Monospace-Ziffern und sofortigem DE/EN-Wechsel.
+Aktivierte Plugins laufen automatisch bei jedem `bin/check_soc.sh`-Abruf mit, auch wenn das Auslesen des SMA-Wechselrichters fehlschlägt. Mit `SENTINELLA_RUN_PLUGINS=0` in der Cron-Umgebung lässt sich die Ausführung im Poll-Lauf abschalten. Cloud-Plugins drosseln sich selbst über ihr Abrufintervall (`900` s für Wetter, Renault E-Tech und Stromtarif; `1800` s für forecast.solar), während lokale Plugins (`10_ccu_health.sh`, `40_ccu_sensors.sh`) bei jedem Zwei-Minuten-Lauf aktualisiert werden. Direkte CLI-Aufrufe, das Speichern in den Einstellungen und Plugin-Schalter umgehen die Drosselung. Das Dashboard ist ein abhängigkeitsfreies CSS-Grid mit hellem und dunklem Design, tabellarischen Monospace-Ziffern und sofortigem DE/EN-Wechsel.
 
 ## Architektur
 
@@ -78,7 +78,7 @@ Die Ausführung im Poll-Lauf wird über `SENTINELLA_RUN_PLUGINS=1` in der Cron-U
 3. Ist der Wert keine ganze Zahl zwischen `0` und `100`, endet der Lauf mit Exit-Code `1`; die CCU3-Variablen bleiben unverändert.
 4. `SV_Batterie_95_Signal` schaltet ab `THRESHOLD_TRIGGER` (Standard `95`) auf `true`, ab `THRESHOLD_RESET` (Standard `90`) auf `false` und behält dazwischen den vorherigen Zustand.
 5. Beide Variablen werden in einem `tclrega.exe`-Aufruf geschrieben. `status.json` wird atomar veröffentlicht; bei einem Schwellenwechsel startet `lib/notify_signal.sh` im Hintergrund.
-6. Bei `SENTINELLA_RUN_PLUGINS=1` laufen aktivierte Plugins nach dem Status-Schreibvorgang. Jedes Plugin schreibt eine JSON-Karte nach `state/plugins/`.
+6. Sofern `SENTINELLA_RUN_PLUGINS=0` nicht gesetzt ist, laufen aktivierte Plugins nach dem Auslösen von Benachrichtigungen (auch bei einem SMA-Fehler). Cloud-Plugins beachten unter `SENTINELLA_FROM_POLL=1` ihr Abrufintervall; jedes Plugin schreibt eine JSON-Karte nach `state/plugins/`.
 
 ### Hardware-Korridor
 
