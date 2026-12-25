@@ -149,9 +149,11 @@ fi
 API_BASE=${FORECAST_API_URL:-https://api.forecast.solar/estimate}
 CONNECT_TIMEOUT=${FORECAST_CONNECT_TIMEOUT:-5}
 MAX_TIME=${FORECAST_MAX_TIME:-12}
+FORECAST_POLL_INTERVAL=${FORECAST_POLL_INTERVAL:-1800}
 
 STATE_DIR=${FORECAST_STATE_DIR:-$APP_DIR/state/plugins}
 OUT_FILE=$STATE_DIR/forecast_solar.json
+POLL_STAMP=${FORECAST_LAST_POLL_FILE:-$STATE_DIR/.forecast_solar_last_poll}
 # Private scratch file beside the state, never in world-writable /tmp.
 RAW_FILE=$STATE_DIR/.forecast_raw.$$.tmp
 
@@ -165,7 +167,7 @@ log() {
 }
 
 cleanup() {
-    rm -f "$RAW_FILE" "$OUT_FILE.tmp.$$" 2>/dev/null || true
+    rm -f "$RAW_FILE" "$OUT_FILE.tmp.$$" "$POLL_STAMP.tmp.$$" 2>/dev/null || true
 }
 trap cleanup EXIT HUP INT TERM
 
@@ -231,6 +233,30 @@ is_number "$FORECAST_DEC" || FORECAST_DEC=35
 is_number "$FORECAST_AZ" || FORECAST_AZ=0
 is_uint "$CONNECT_TIMEOUT" || CONNECT_TIMEOUT=5
 is_uint "$MAX_TIME" || MAX_TIME=12
+is_uint "$FORECAST_POLL_INTERVAL" || FORECAST_POLL_INTERVAL=1800
+
+should_skip_poll() {
+    [ "${SENTINELLA_FROM_POLL:-0}" = "1" ] || return 1
+    [ "${SENTINELLA_FORCE_PLUGIN:-0}" = "1" ] && return 1
+    [ "$FORECAST_POLL_INTERVAL" -gt 0 ] || return 1
+    [ -f "$OUT_FILE" ] || return 1
+    [ -r "$POLL_STAMP" ] || return 1
+    _lp_ts=$(sed -n '1p' "$POLL_STAMP" 2>/dev/null | tr -cd '0-9')
+    _lp_now=$(date +%s 2>/dev/null)
+    is_uint "$_lp_ts" || return 1
+    is_uint "$_lp_now" || return 1
+    [ "$_lp_now" -ge "$_lp_ts" ] || return 1
+    [ $((_lp_now - _lp_ts)) -lt "$FORECAST_POLL_INTERVAL" ]
+}
+
+record_poll_ts() {
+    _rp_now=$(date +%s 2>/dev/null)
+    is_uint "$_rp_now" || return 0
+    printf '%s\n' "$_rp_now" > "$POLL_STAMP.tmp.$$" 2>/dev/null \
+        && mv -f "$POLL_STAMP.tmp.$$" "$POLL_STAMP" 2>/dev/null \
+        || rm -f "$POLL_STAMP.tmp.$$" 2>/dev/null || true
+    chmod 600 "$POLL_STAMP" 2>/dev/null || true
+}
 
 # The API base is concatenated into the request URL. Reject anything that is
 # not a plain http(s) origin/path without whitespace or control characters.
@@ -280,6 +306,11 @@ keep_or_neutral() {
 # ---------------------------------------------------------------------------
 # Single lightweight request
 # ---------------------------------------------------------------------------
+if should_skip_poll; then
+    exit 0
+fi
+record_poll_ts
+
 URL="$API_BASE/$FORECAST_LAT/$FORECAST_LON/$FORECAST_DEC/$FORECAST_AZ/$FORECAST_KWP"
 HTTP_CODE=$(curl -s -o "$RAW_FILE" -w '%{http_code}' \
     --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" \

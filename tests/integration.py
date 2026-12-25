@@ -4221,6 +4221,220 @@ if (JSON.stringify(allOn) !== JSON.stringify(["ccu_health","weather","forecast_s
               and "/usr/local/etc/config/rc.d" in deploy_text,
               "deploy.sh stages and installs rc.d/sentinella with mode 755", failures)
 
+        # ------------------------------------------------------------------
+        # 33. Default poll-time plugin execution & per-plugin throttling
+        # ------------------------------------------------------------------
+        print("\n33. Default poll-time plugin execution & per-plugin throttling")
+        poll_addon = make_addon(tmp, sma.server_port, rega.server_port, name="poll_addon")
+        poll_plugins_d = poll_addon / "plugins.d"
+        poll_plugins_d.mkdir(parents=True, exist_ok=True)
+        poll_marker = poll_addon / "state" / "poll_marker.log"
+        probe_plugin = poll_plugins_d / "99_probe.sh"
+        probe_plugin.write_text(
+            "#!/bin/sh\n"
+            f'printf "from_poll=%s\\n" "${{SENTINELLA_FROM_POLL:-unset}}" >> "{poll_marker}"\n'
+        )
+        probe_plugin.chmod(0o755)
+
+        sma_state.reset_requests()
+        sma_state.soc = 55
+        clean_env = {k: v for k, v in os.environ.items() if k != "SENTINELLA_RUN_PLUGINS"}
+        clean_env["SMA_MONITOR_ENV"] = str(poll_addon / ".env")
+        res_poll_default = subprocess.run(
+            [str(poll_addon / "bin" / "check_soc.sh")],
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        check(res_poll_default.returncode == 0,
+              f"check_soc.sh default poll exits 0 (got {res_poll_default.returncode})", failures)
+        marker_lines = poll_marker.read_text().splitlines() if poll_marker.exists() else []
+        check(marker_lines == ["from_poll=1"],
+              f"check_soc.sh runs plugins by default with SENTINELLA_FROM_POLL=1 (got {marker_lines})",
+              failures)
+
+        # Opt-out via SENTINELLA_RUN_PLUGINS=0 skips plugin execution
+        poll_marker.unlink(missing_ok=True)
+        optout_env = dict(clean_env)
+        optout_env["SENTINELLA_RUN_PLUGINS"] = "0"
+        res_poll_optout = subprocess.run(
+            [str(poll_addon / "bin" / "check_soc.sh")],
+            env=optout_env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        check(res_poll_optout.returncode == 0 and not poll_marker.exists(),
+              "SENTINELLA_RUN_PLUGINS=0 skips poll-time plugin execution", failures)
+
+        # SMA read failure still runs plugins before exiting 1
+        poll_marker.unlink(missing_ok=True)
+        sma_state.reset_requests()
+        sma_state.soc = None
+        res_poll_sma_fail = subprocess.run(
+            [str(poll_addon / "bin" / "check_soc.sh")],
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        fail_marker_lines = poll_marker.read_text().splitlines() if poll_marker.exists() else []
+        check(res_poll_sma_fail.returncode == 1 and fail_marker_lines == ["from_poll=1"],
+              f"SMA failure exits 1 and still runs plugins (rc={res_poll_sma_fail.returncode}, marker={fail_marker_lines})",
+              failures)
+        sma_state.soc = 55
+
+        # Renault poll throttling under SENTINELLA_FROM_POLL=1
+        th_addon = tmp / "throttle_addon"
+        (th_addon / "config" / "plugins").mkdir(parents=True, exist_ok=True)
+        (th_addon / "state" / "plugins").mkdir(parents=True, exist_ok=True)
+        (th_addon / "config" / "plugins.env").write_text(
+            "PLUGIN_WEATHER='1'\nPLUGIN_RENAULT_ZOE='1'\nPLUGIN_FORECAST_SOLAR='1'\nPLUGIN_TIBBER='1'\n"
+        )
+        (th_addon / "config" / "plugins" / "renault.env").write_text(
+            'RENAULT_USER="test@example.com"\nRENAULT_PASS="secret"\nRENAULT_VIN="VF1AG000012345678"\n'
+        )
+        (th_addon / "config" / "plugins" / "weather.env").write_text(
+            'WEATHER_CITY="Dortmund"\nWEATHER_LAT="51.51"\nWEATHER_LON="7.46"\nWEATHER_AUTO_LOCATION="0"\n'
+        )
+        (th_addon / "config" / "plugins" / "forecast_solar.env").write_text(
+            'FORECAST_LAT="51.51"\nFORECAST_LON="7.46"\nFORECAST_DEC="35"\nFORECAST_AZ="0"\nFORECAST_KWP="10"\n'
+        )
+        (th_addon / "config" / "plugins" / "tibber.env").write_text(
+            'TARIFF_ENABLED="true"\nTARIFF_PROVIDER="awattar_de"\nTARIFF_INTERVAL="900"\n'
+        )
+        mock_rn_json = th_addon / "mock_rn.json"
+        mock_rn_json.write_text('{"data":{"attributes":{"batteryLevel":42,"batteryAutonomy":120,"plugStatus":0,"chargingStatus":0.0}}}')
+        rn_card = th_addon / "state" / "plugins" / "renault_zoe.json"
+        rn_stamp = th_addon / "state" / "plugins" / ".renault_last_poll"
+        rn_base_env = {
+            **os.environ,
+            "RENAULT_ADDON_DIR": str(th_addon),
+            "RENAULT_ENV": str(th_addon / "config" / "plugins" / "renault.env"),
+            "SENTINELLA_PLUGINS_ENV": str(th_addon / "config" / "plugins.env"),
+            "RENAULT_MOCK_BATTERY_JSON": str(mock_rn_json),
+            "SENTINELLA_FROM_POLL": "1",
+        }
+        res_rn1 = subprocess.run([str(ROOT / "plugins.d" / "20_renault_zoe.sh")],
+                                 env=rn_base_env, capture_output=True, text=True, timeout=10)
+        check(res_rn1.returncode == 0 and rn_card.exists() and rn_stamp.exists()
+              and json.loads(rn_card.read_text())["primary"]["value"] == 42,
+              "20_renault_zoe.sh runs first poll when card missing and records stamp", failures)
+
+        mock_rn_json.write_text('{"data":{"attributes":{"batteryLevel":99,"batteryAutonomy":300,"plugStatus":1,"chargingStatus":1.0}}}')
+        res_rn2 = subprocess.run([str(ROOT / "plugins.d" / "20_renault_zoe.sh")],
+                                 env=rn_base_env, capture_output=True, text=True, timeout=10)
+        check(res_rn2.returncode == 0 and json.loads(rn_card.read_text())["primary"]["value"] == 42,
+              "20_renault_zoe.sh throttles repeat SENTINELLA_FROM_POLL=1 run inside interval", failures)
+
+        rn_direct_env = {k: v for k, v in rn_base_env.items() if k != "SENTINELLA_FROM_POLL"}
+        res_rn3 = subprocess.run([str(ROOT / "plugins.d" / "20_renault_zoe.sh")],
+                                 env=rn_direct_env, capture_output=True, text=True, timeout=10)
+        check(res_rn3.returncode == 0 and json.loads(rn_card.read_text())["primary"]["value"] == 99,
+              "20_renault_zoe.sh direct run bypasses poll throttle", failures)
+
+        mock_rn_json.write_text('{"data":{"attributes":{"batteryLevel":77,"batteryAutonomy":220,"plugStatus":0,"chargingStatus":0.0}}}')
+        rn_stamp.write_text(str(int(time.time()) - 901) + "\n")
+        res_rn4 = subprocess.run([str(ROOT / "plugins.d" / "20_renault_zoe.sh")],
+                                 env=rn_base_env, capture_output=True, text=True, timeout=10)
+        check(res_rn4.returncode == 0 and json.loads(rn_card.read_text())["primary"]["value"] == 77,
+              "20_renault_zoe.sh refreshes once poll interval has elapsed", failures)
+
+        # Weather throttling under SENTINELLA_FROM_POLL=1
+        mock_w_json = th_addon / "mock_weather.json"
+        mock_w_json.write_text('{"current":{"temperature_2m":11.5,"relative_humidity_2m":60,"weather_code":0,"wind_speed_10m":8},"daily":{"temperature_2m_min":[6],"temperature_2m_max":[15]}}')
+        w_card = th_addon / "state" / "plugins" / "weather.json"
+        w_base_env = {
+            **os.environ,
+            "WEATHER_ADDON_DIR": str(th_addon),
+            "WEATHER_ENV": str(th_addon / "config" / "plugins" / "weather.env"),
+            "SENTINELLA_PLUGINS_ENV": str(th_addon / "config" / "plugins.env"),
+            "WEATHER_MOCK_JSON": str(mock_w_json),
+            "SENTINELLA_FROM_POLL": "1",
+        }
+        res_w1 = subprocess.run([str(ROOT / "plugins.d" / "15_weather.sh")],
+                                env=w_base_env, capture_output=True, text=True, timeout=10)
+        check(res_w1.returncode == 0 and w_card.exists()
+              and json.loads(w_card.read_text())["primary"]["value"] == "11.5",
+              "15_weather.sh runs first poll when card missing", failures)
+        mock_w_json.write_text('{"current":{"temperature_2m":24.0,"relative_humidity_2m":40,"weather_code":0,"wind_speed_10m":5},"daily":{"temperature_2m_min":[12],"temperature_2m_max":[26]}}')
+        res_w2 = subprocess.run([str(ROOT / "plugins.d" / "15_weather.sh")],
+                                env=w_base_env, capture_output=True, text=True, timeout=10)
+        check(res_w2.returncode == 0 and json.loads(w_card.read_text())["primary"]["value"] == "11.5",
+              "15_weather.sh throttles repeat SENTINELLA_FROM_POLL=1 run inside interval", failures)
+
+        # Forecast, tariff & Shelly throttling under SENTINELLA_FROM_POLL=1 (HTTP hit counter)
+        (th_addon / "config" / "plugins.env").write_text(
+            "PLUGIN_WEATHER='1'\nPLUGIN_RENAULT_ZOE='1'\nPLUGIN_FORECAST_SOLAR='1'\nPLUGIN_TIBBER='1'\nPLUGIN_SHELLY_EM='1'\n"
+        )
+        class ThrottleCountHandler(BaseHTTPRequestHandler):
+            hits = 0
+            def log_message(self, format, *args):
+                pass
+            def do_GET(self):
+                type(self).hits += 1
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                if "awattar" in self.path:
+                    now_ms = (int(time.time()) // 3600) * 3600000
+                    body = json.dumps({"data": [{"start_timestamp": now_ms, "marketprice": 120.0}]})
+                elif "Shelly.GetStatus" in self.path:
+                    body = json.dumps({"total_act_power": 420.5})
+                else:
+                    body = json.dumps({"result": {"watt_hours_day": {"2026-12-25": 5000, "2026-12-26": 8000}}})
+                self.wfile.write(body.encode())
+
+        th_server = ThreadingHTTPServer(("127.0.0.1", 0), ThrottleCountHandler)
+        th_thread = threading.Thread(target=th_server.serve_forever, daemon=True)
+        th_thread.start()
+        try:
+            fc_env = {
+                **os.environ,
+                "FORECAST_ADDON_DIR": str(th_addon),
+                "FORECAST_SOLAR_ENV": str(th_addon / "config" / "plugins" / "forecast_solar.env"),
+                "SENTINELLA_PLUGINS_ENV": str(th_addon / "config" / "plugins.env"),
+                "FORECAST_API_URL": f"http://127.0.0.1:{th_server.server_port}/estimate",
+                "SENTINELLA_FROM_POLL": "1",
+            }
+            subprocess.run([str(ROOT / "plugins.d" / "30_forecast_solar.sh")], env=fc_env, timeout=10, check=True)
+            subprocess.run([str(ROOT / "plugins.d" / "30_forecast_solar.sh")], env=fc_env, timeout=10, check=True)
+            check(ThrottleCountHandler.hits == 1,
+                  f"30_forecast_solar.sh throttles second SENTINELLA_FROM_POLL=1 call (hits={ThrottleCountHandler.hits})",
+                  failures)
+
+            tib_env = {
+                **os.environ,
+                "TIBBER_ADDON_DIR": str(th_addon),
+                "SENTINELLA_PLUGINS_ENV": str(th_addon / "config" / "plugins.env"),
+                "AWATTAR_API_URL": f"http://127.0.0.1:{th_server.server_port}/awattar",
+                "SENTINELLA_FROM_POLL": "1",
+            }
+            subprocess.run([str(ROOT / "plugins.d" / "35_tibber.sh")], env=tib_env, timeout=10, check=True)
+            subprocess.run([str(ROOT / "plugins.d" / "35_tibber.sh")], env=tib_env, timeout=10, check=True)
+            check(ThrottleCountHandler.hits == 2,
+                  f"35_tibber.sh throttles second SENTINELLA_FROM_POLL=1 call (hits={ThrottleCountHandler.hits})",
+                  failures)
+
+            (th_addon / "config" / "plugins" / "shelly_em.env").write_text(
+                f'SHELLY_ENABLED="true"\nSHELLY_BASE_URL="http://127.0.0.1:{th_server.server_port}"\nSHELLY_INTERVAL=300\n'
+            )
+            sh_env = {
+                **os.environ,
+                "SHELLY_ADDON_DIR": str(th_addon),
+                "SENTINELLA_PLUGINS_ENV": str(th_addon / "config" / "plugins.env"),
+                "SENTINELLA_FROM_POLL": "1",
+            }
+            subprocess.run([str(ROOT / "plugins.d" / "25_shelly_em.sh")], env=sh_env, timeout=10, check=True)
+            subprocess.run([str(ROOT / "plugins.d" / "25_shelly_em.sh")], env=sh_env, timeout=10, check=True)
+            check(ThrottleCountHandler.hits == 3,
+                  f"25_shelly_em.sh throttles second SENTINELLA_FROM_POLL=1 call (hits={ThrottleCountHandler.hits})",
+                  failures)
+        finally:
+            th_server.shutdown()
+            th_server.server_close()
+
 
     finally:
         sma.shutdown()

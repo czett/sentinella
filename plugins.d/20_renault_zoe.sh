@@ -248,9 +248,11 @@ is_safe_country "$RENAULT_COUNTRY" || RENAULT_COUNTRY=DE
 CONNECT_TIMEOUT=${RENAULT_CONNECT_TIMEOUT:-5}
 MAX_TIME=${RENAULT_MAX_TIME:-12}
 CACHE_TTL=${RENAULT_CACHE_TTL:-21600}
+RENAULT_POLL_INTERVAL=${RENAULT_POLL_INTERVAL:-900}
 
 STATE_DIR=${RENAULT_STATE_DIR:-$ADDON_DIR/state/plugins}
 SESSION_FILE=${RENAULT_SESSION_FILE:-$STATE_DIR/.renault_session}
+POLL_STAMP=${RENAULT_LAST_POLL_FILE:-$STATE_DIR/.renault_last_poll}
 OUT_FILE=${RENAULT_OUT_FILE:-$STATE_DIR/renault_zoe.json}
 # Circuit breaker: any rate-limit / lockout response arms this file for one
 # hour. While it is fresh the plugin performs no network I/O at all, so a
@@ -279,7 +281,7 @@ log() {
 }
 
 cleanup() {
-    rm -f "$TMP_AUTH" "$RAW_FILE" "$COCKPIT_FILE" "$HVAC_STATUS_FILE" "$OUT_FILE.tmp.$$" "$SESSION_FILE.tmp.$$" 2>/dev/null || true
+    rm -f "$TMP_AUTH" "$RAW_FILE" "$COCKPIT_FILE" "$HVAC_STATUS_FILE" "$OUT_FILE.tmp.$$" "$SESSION_FILE.tmp.$$" "$POLL_STAMP.tmp.$$" 2>/dev/null || true
 }
 # EXIT alone runs cleanup; signal traps must exit, otherwise the script would
 # resume after an INT/TERM with its scratch files already removed.
@@ -314,6 +316,30 @@ curl_config_escape() {
 is_uint "$CONNECT_TIMEOUT" || CONNECT_TIMEOUT=5
 is_uint "$MAX_TIME" || MAX_TIME=12
 is_uint "$CACHE_TTL" || CACHE_TTL=21600
+is_uint "$RENAULT_POLL_INTERVAL" || RENAULT_POLL_INTERVAL=900
+
+should_skip_poll() {
+    [ "${SENTINELLA_FROM_POLL:-0}" = "1" ] || return 1
+    [ "${SENTINELLA_FORCE_PLUGIN:-0}" = "1" ] && return 1
+    [ "$RENAULT_POLL_INTERVAL" -gt 0 ] || return 1
+    [ -f "$OUT_FILE" ] || return 1
+    [ -r "$POLL_STAMP" ] || return 1
+    _lp_ts=$(sed -n '1p' "$POLL_STAMP" 2>/dev/null | tr -cd '0-9')
+    _lp_now=$(date +%s 2>/dev/null)
+    is_uint "$_lp_ts" || return 1
+    is_uint "$_lp_now" || return 1
+    [ "$_lp_now" -ge "$_lp_ts" ] || return 1
+    [ $((_lp_now - _lp_ts)) -lt "$RENAULT_POLL_INTERVAL" ]
+}
+
+record_poll_ts() {
+    _rp_now=$(date +%s 2>/dev/null)
+    is_uint "$_rp_now" || return 0
+    printf '%s\n' "$_rp_now" > "$POLL_STAMP.tmp.$$" 2>/dev/null \
+        && mv -f "$POLL_STAMP.tmp.$$" "$POLL_STAMP" 2>/dev/null \
+        || rm -f "$POLL_STAMP.tmp.$$" 2>/dev/null || true
+    chmod 600 "$POLL_STAMP" 2>/dev/null || true
+}
 
 mkdir -p "$STATE_DIR" 2>/dev/null || true
 
@@ -707,6 +733,11 @@ fetch_battery_status() {
             "$KAMEREON_URL/commerce/v1/accounts/$ACCOUNT_ID/kamereon/kca/car-adapter/v2/cars/$RENAULT_VIN/battery-status" \
             2>/dev/null || printf '000'
 }
+
+if [ "$TEST_MODE" = "0" ] && should_skip_poll; then
+    exit 0
+fi
+record_poll_ts
 
 if [ -n "${RENAULT_MOCK_BATTERY_JSON:-}" ] && [ -r "${RENAULT_MOCK_BATTERY_JSON:-}" ]; then
     cp -f "$RENAULT_MOCK_BATTERY_JSON" "$RAW_FILE"

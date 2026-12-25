@@ -976,7 +976,9 @@ notify_event() {
 # Modular plugins runner (executes enabled plugins in plugins.d/*.sh)
 # ---------------------------------------------------------------------------
 run_plugins() {
-    [ "${SENTINELLA_RUN_PLUGINS:-0}" = "1" ] || return 0
+    case "${SENTINELLA_RUN_PLUGINS:-1}" in
+        0|false|FALSE|off|OFF|no|NO) return 0 ;;
+    esac
     _plugins_dir=$APP_DIR/plugins.d
     [ -d "$_plugins_dir" ] || return 0
     for _plugin in "$_plugins_dir"/*.sh; do
@@ -985,6 +987,7 @@ run_plugins() {
         [ -x "$_plugin" ] || continue
         SMA_MONITOR_ADDON_DIR="$APP_DIR" \
         SMA_MONITOR_ENV="$ENV_FILE" \
+        SENTINELLA_FROM_POLL="${SENTINELLA_FROM_POLL:-1}" \
             "$_plugin" >/dev/null 2>&1 || true
     done
     return 0
@@ -1034,6 +1037,7 @@ main() {
 
     if ! fetch_measurements; then
         log "could not read SoC from $SMA_IP, keeping last CCU3 values"
+        run_plugins
         exit 1
     fi
 
@@ -1044,6 +1048,7 @@ EOF
 
     if ! is_uint "$SOC" || [ "$SOC" -lt 0 ] || [ "$SOC" -gt 100 ]; then
         log "invalid SoC '$SOC', keeping last CCU3 values"
+        run_plugins
         exit 1
     fi
     # Normalise leading zeros ("088" -> "88") for ReGa and JSON.
@@ -1075,7 +1080,6 @@ EOF
     fi
 
     write_status
-    run_plugins
 
     if [ "$CCU_OK" = "1" ]; then
         if [ -n "$PREV_SIGNAL" ] && [ "$SIGNAL" != "$PREV_SIGNAL" ]; then
@@ -1087,6 +1091,8 @@ EOF
             notify_event trigger "$SOC"
         fi
     fi
+
+    run_plugins
 
     case "$SIGNAL" in
         0|1) log "SoC=${SOC}% signal=$SIGNAL (${SIGNAL_STATE}, ${CHARGE_STATE})" ;;

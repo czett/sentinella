@@ -102,6 +102,44 @@ shelly_curl() {
     fi
 }
 
+is_uint() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    return 0
+}
+
+is_uint "$SHELLY_INTERVAL" || SHELLY_INTERVAL=60
+POLL_STAMP=${SHELLY_LAST_POLL_FILE:-$STATE_DIR/.shelly_em_last_poll}
+
+should_skip_poll() {
+    [ "${SENTINELLA_FROM_POLL:-0}" = "1" ] || return 1
+    [ "${SENTINELLA_FORCE_PLUGIN:-0}" = "1" ] && return 1
+    [ "$SHELLY_INTERVAL" -gt 0 ] || return 1
+    [ -f "$OUT_FILE" ] || return 1
+    [ -r "$POLL_STAMP" ] || return 1
+    _lp_ts=$(sed -n '1p' "$POLL_STAMP" 2>/dev/null | tr -cd '0-9')
+    _lp_now=$(date +%s 2>/dev/null)
+    is_uint "$_lp_ts" || return 1
+    is_uint "$_lp_now" || return 1
+    [ "$_lp_now" -ge "$_lp_ts" ] || return 1
+    [ $((_lp_now - _lp_ts)) -lt "$SHELLY_INTERVAL" ]
+}
+
+record_poll_ts() {
+    _rp_now=$(date +%s 2>/dev/null)
+    is_uint "$_rp_now" || return 0
+    printf '%s\n' "$_rp_now" > "$POLL_STAMP.tmp.$$" 2>/dev/null \
+        && mv -f "$POLL_STAMP.tmp.$$" "$POLL_STAMP" 2>/dev/null \
+        || rm -f "$POLL_STAMP.tmp.$$" 2>/dev/null || true
+    chmod 600 "$POLL_STAMP" 2>/dev/null || true
+}
+
+if should_skip_poll; then
+    exit 0
+fi
+record_poll_ts
+
 # Try Gen2/Pro first
 RAW=$(shelly_curl "$BASE_URL/rpc/Shelly.GetStatus")
 GEN=2

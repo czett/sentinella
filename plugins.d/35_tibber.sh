@@ -79,6 +79,39 @@ write_json() {
     mv -f "$_tmp" "$OUT_FILE" 2>/dev/null || { rm -f "$_tmp" 2>/dev/null || true; return 1; }
 }
 
+is_uint() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    return 0
+}
+
+is_uint "$TARIFF_INTERVAL" || TARIFF_INTERVAL=900
+POLL_STAMP=${TIBBER_LAST_POLL_FILE:-$STATE_DIR/.tibber_last_poll}
+
+should_skip_poll() {
+    [ "${SENTINELLA_FROM_POLL:-0}" = "1" ] || return 1
+    [ "${SENTINELLA_FORCE_PLUGIN:-0}" = "1" ] && return 1
+    [ "$TARIFF_INTERVAL" -gt 0 ] || return 1
+    [ -f "$OUT_FILE" ] || return 1
+    [ -r "$POLL_STAMP" ] || return 1
+    _lp_ts=$(sed -n '1p' "$POLL_STAMP" 2>/dev/null | tr -cd '0-9')
+    _lp_now=$(date +%s 2>/dev/null)
+    is_uint "$_lp_ts" || return 1
+    is_uint "$_lp_now" || return 1
+    [ "$_lp_now" -ge "$_lp_ts" ] || return 1
+    [ $((_lp_now - _lp_ts)) -lt "$TARIFF_INTERVAL" ]
+}
+
+record_poll_ts() {
+    _rp_now=$(date +%s 2>/dev/null)
+    is_uint "$_rp_now" || return 0
+    printf '%s\n' "$_rp_now" > "$POLL_STAMP.tmp.$$" 2>/dev/null \
+        && mv -f "$POLL_STAMP.tmp.$$" "$POLL_STAMP" 2>/dev/null \
+        || rm -f "$POLL_STAMP.tmp.$$" 2>/dev/null || true
+    chmod 600 "$POLL_STAMP" 2>/dev/null || true
+}
+
 NOW_SEC=$(date +%s 2>/dev/null || printf '0')
 HOUR_START_MS=$(( (NOW_SEC / 3600) * 3600000 ))
 
@@ -92,6 +125,10 @@ if [ "$TARIFF_PROVIDER" = "tibber" ]; then
         write_json "{\"id\":\"tibber\",\"layout\":\"stat\",\"title\":\"DYNAMIC TARIFF\",\"status_badge\":\"OFFLINE\",\"status_color\":\"neutral\",\"timestamp\":\"$NOW_ISO\",\"primary\":{\"value\":\"--\",\"unit\":\"ct/kWh\",\"label\":\"PRICE\"},\"secondary_metrics\":[{\"label\":\"PROVIDER\",\"value\":\"Tibber\"},{\"label\":\"STATUS\",\"value\":\"Missing token\"}]}"
         exit 0
     fi
+    if should_skip_poll; then
+        exit 0
+    fi
+    record_poll_ts
     TIBBER_URL=${TIBBER_API_URL:-https://api.tibber.com/v1-beta/gql}
     GQL='{"query":"{ viewer { homes { currentSubscription { priceInfo { current { total level } } } } } }"}'
     _esc_token=$(printf '%s' "$TIBBER_TOKEN" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
@@ -125,6 +162,10 @@ else
             AWATTAR_URL=${AWATTAR_API_URL:-https://api.awattar.de/v1/marketdata}
             ;;
     esac
+    if should_skip_poll; then
+        exit 0
+    fi
+    record_poll_ts
     RAW=$(curl -kfsS --connect-timeout 5 --max-time 12 "$AWATTAR_URL" </dev/null 2>/dev/null || true)
     if [ -n "$RAW" ]; then
         PRICE_CT=$(printf '%s' "$RAW" | awk -v hms="$HOUR_START_MS" -v sur="${TARIFF_SURCHARGE_CT:-0}" '

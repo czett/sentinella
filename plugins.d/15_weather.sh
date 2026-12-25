@@ -319,9 +319,40 @@ resolve_ip_location() {
 WEATHER_CACHE_FILE=${CONFIG_FILE:-}
 [ -n "$WEATHER_CACHE_FILE" ] || WEATHER_CACHE_FILE=$ADDON_DIR/config/plugins/weather.env
 
+WEATHER_POLL_INTERVAL=${WEATHER_POLL_INTERVAL:-900}
+is_uint "$WEATHER_POLL_INTERVAL" || WEATHER_POLL_INTERVAL=900
+POLL_STAMP=${WEATHER_LAST_POLL_FILE:-$STATE_DIR/.weather_last_poll}
+
+should_skip_poll() {
+    [ "${SENTINELLA_FROM_POLL:-0}" = "1" ] || return 1
+    [ "${SENTINELLA_FORCE_PLUGIN:-0}" = "1" ] && return 1
+    [ "$WEATHER_POLL_INTERVAL" -gt 0 ] || return 1
+    [ -f "$OUT_FILE" ] || return 1
+    [ -r "$POLL_STAMP" ] || return 1
+    _lp_ts=$(sed -n '1p' "$POLL_STAMP" 2>/dev/null | tr -cd '0-9')
+    _lp_now=$(date +%s 2>/dev/null)
+    is_uint "$_lp_ts" || return 1
+    is_uint "$_lp_now" || return 1
+    [ "$_lp_now" -ge "$_lp_ts" ] || return 1
+    [ $((_lp_now - _lp_ts)) -lt "$WEATHER_POLL_INTERVAL" ]
+}
+
+record_poll_ts() {
+    _rp_now=$(date +%s 2>/dev/null)
+    is_uint "$_rp_now" || return 0
+    printf '%s\n' "$_rp_now" > "$POLL_STAMP.tmp.$$" 2>/dev/null \
+        && mv -f "$POLL_STAMP.tmp.$$" "$POLL_STAMP" 2>/dev/null \
+        || rm -f "$POLL_STAMP.tmp.$$" 2>/dev/null || true
+    chmod 600 "$POLL_STAMP" 2>/dev/null || true
+}
+
 WEATHER_PRINT_ONLY=0
 if [ "${1:-}" = "--print-coords" ] || [ "${WEATHER_PRINT_COORDS:-0}" = "1" ]; then
     WEATHER_PRINT_ONLY=1
+fi
+
+if [ "$WEATHER_PRINT_ONLY" = "0" ] && should_skip_poll; then
+    exit 0
 fi
 
 if [ "$WEATHER_PRINT_ONLY" = "0" ] &&
@@ -344,6 +375,7 @@ if [ "$WEATHER_PRINT_ONLY" = "1" ]; then
 fi
 
 mkdir -p "$STATE_DIR" 2>/dev/null || true
+record_poll_ts
 
 # ---------------------------------------------------------------------------
 # Neutral fallback card

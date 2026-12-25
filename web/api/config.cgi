@@ -2066,6 +2066,14 @@ save_config() {
         FORECAST_SOLAR_ADDON_DIR="$ADDON_DIR" FORECAST_SOLAR_ENV="$FORECAST_ENV_FILE" \
             "$ADDON_DIR/plugins.d/30_forecast_solar.sh" </dev/null >/dev/null 2>&1 &
     fi
+    if [ "$_want_shelly" = "1" ] && [ -x "$ADDON_DIR/plugins.d/25_shelly_em.sh" ]; then
+        SHELLY_ADDON_DIR="$ADDON_DIR" \
+            "$ADDON_DIR/plugins.d/25_shelly_em.sh" </dev/null >/dev/null 2>&1 &
+    fi
+    if [ "$_want_tariff" = "1" ] && [ -x "$ADDON_DIR/plugins.d/35_tibber.sh" ]; then
+        TIBBER_ADDON_DIR="$ADDON_DIR" \
+            "$ADDON_DIR/plugins.d/35_tibber.sh" </dev/null >/dev/null 2>&1 &
+    fi
     if [ "$_want_ccu_sensors" = "1" ] && [ -x "$ADDON_DIR/plugins.d/40_ccu_sensors.sh" ]; then
         CCU_SENSORS_ADDON_DIR="$ADDON_DIR" CCU_SENSORS_ENV="$CCU_SENSORS_ENV_FILE" \
             "$ADDON_DIR/plugins.d/40_ccu_sensors.sh" </dev/null >/dev/null 2>&1 &
