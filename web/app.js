@@ -2179,7 +2179,15 @@
             );
         }
 
-        card.innerHTML = headerHtml + bodyHtml;
+        var homekitActionHtml = (plugin && plugin.id === "homekit") ? (
+            '<div class="plugin-action-bar">' +
+                '<a class="plugin-action-btn" href="./homekit.html" data-i18n="homekitConfigure">' +
+                    escapeHtml(t("homekitConfigure")) +
+                '</a>' +
+            '</div>'
+        ) : "";
+
+        card.innerHTML = headerHtml + bodyHtml + homekitActionHtml;
         return card;
     }
 
