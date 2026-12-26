@@ -1,0 +1,99 @@
+name: Build HomeKit Bridge (HAP)
+
+on:
+  push:
+    branches: [main, "feat/**"]
+    paths:
+      - "hap-bridge/**"
+      - "rc.d/sentinella-hap"
+      - ".github/workflows/build-hap.yml"
+  pull_request:
+    paths:
+      - "hap-bridge/**"
+      - "rc.d/sentinella-hap"
+      - ".github/workflows/build-hap.yml"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test & Clippy
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hap-bridge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: hap-bridge
+      - run: cargo test
+      - run: cargo clippy --all-targets -- -D warnings
+
+  build:
+    name: Build (${{ matrix.arch }})
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: armv7-unknown-linux-musleabihf
+            arch: armv7
+          - target: aarch64-unknown-linux-musl
+            arch: aarch64
+          - target: x86_64-unknown-linux-musl
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: hap-bridge
+          key: ${{ matrix.target }}
+      - name: Install Zig & cargo-zigbuild
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.13.0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - name: Build static musl binary
+        working-directory: hap-bridge
+        run: cargo zigbuild --release --target ${{ matrix.target }}
+      - name: Package release asset
+        run: |
+          VER=$(sed -n '1p' VERSION | tr -d '[:space:]')
+          VER=${VER#v}
+          STAGE=$(mktemp -d)
+          mkdir -p "$STAGE/bin" "$STAGE/rc.d"
+          cp "hap-bridge/target/${{ matrix.target }}/release/sentinella-hap" "$STAGE/bin/sentinella-hap"
+          cp rc.d/sentinella-hap "$STAGE/rc.d/sentinella-hap"
+          chmod 755 "$STAGE/bin/sentinella-hap" "$STAGE/rc.d/sentinella-hap"
+          file "$STAGE/bin/sentinella-hap"
+          ls -lh "$STAGE/bin/sentinella-hap"
+          tar -C "$STAGE" -czf "sentinella-hap-${VER}-${{ matrix.arch }}.tar.gz" bin rc.d
+          sha256sum "sentinella-hap-${VER}-${{ matrix.arch }}.tar.gz" > "sentinella-hap-${VER}-${{ matrix.arch }}.tar.gz.sha256"
+          rm -rf "$STAGE"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sentinella-hap-${{ matrix.arch }}
+          path: |
+            sentinella-hap-*.tar.gz
+            sentinella-hap-*.tar.gz.sha256
+      - name: Attach to GitHub Release
+        if: github.event_name == 'release'
+        permissions:
+          contents: write
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" sentinella-hap-*.tar.gz sentinella-hap-*.tar.gz.sha256 --clobber

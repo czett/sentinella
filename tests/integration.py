@@ -3390,6 +3390,7 @@ if (!cardDe.innerHTML.includes("PV-PROGNOSE") || !cardDe.innerHTML.includes("SON
             "20_renault_zoe": False,
             "30_forecast_solar": False,
             "40_ccu_sensors": False,
+            "homekit": False,
         }
         check(pm_get.get("plugins") == expected_defaults,
               f"clean defaults enable only CCU3 Health and Weather (got {pm_get.get('plugins')})", failures)
@@ -4434,6 +4435,221 @@ if (JSON.stringify(allOn) !== JSON.stringify(["ccu_health","weather","forecast_s
         finally:
             th_server.shutdown()
             th_server.server_close()
+
+        # ------------------------------------------------------------------
+        # 34. HomeKit Bridge (HAP) CGI, security, lifecycle & packaging
+        # ------------------------------------------------------------------
+        print("\n34. HomeKit Bridge (HAP) CGI, security, lifecycle & packaging")
+        hk_addon = make_addon(tmp, sma.server_port, rega.server_port, name="hk_addon")
+        hk_state = hk_addon / "state" / "hap"
+        hk_pairings = hk_state / "pairings"
+        hk_run = tmp / "hk_run"
+        hk_pairings.mkdir(parents=True, exist_ok=True)
+        hk_run.mkdir(parents=True, exist_ok=True)
+        (hk_addon / "config").mkdir(parents=True, exist_ok=True)
+        (hk_addon / "config" / "plugins.env").write_text("PLUGIN_HOMEKIT='0'\n")
+
+        # Seed fake config with sensitive Ed25519 key material + fake pairing LTPK.
+        secret_ed = "SUPER_SECRET_ED25519_PRIVATE_KEY_MATERIAL"
+        secret_ltpk = "SUPER_SECRET_CONTROLLER_LTPK_KEY"
+        (hk_state / "config.json").write_text(json.dumps({
+            "pin": {"pin": [4, 7, 2, 9, 1, 5, 8, 3]},
+            "name": "Sentinella",
+            "port": 32000,
+            "configuration_number": 7,
+            "setup_id": "ABCD",
+            "device_ed25519_keypair": {"secret": secret_ed, "public": "PUB_KEY"},
+        }))
+        (hk_pairings / "11111111-1111-1111-1111-111111111111.json").write_text(
+            json.dumps({"id": "11111111-1111-1111-1111-111111111111", "public_key": secret_ltpk})
+        )
+        (hk_state / "aid_map.json").write_text(json.dumps({"map": {"HmIP-RF.0001:1": 2}}))
+
+        hk_env = {
+            **os.environ,
+            "SENTINELLA_ADDON_DIR": str(hk_addon),
+            "SENTINELLA_HAP_STATE_DIR": str(hk_state),
+            "SENTINELLA_HAP_RUN_DIR": str(hk_run),
+            "SENTINELLA_HAP_BIN": str(hk_addon / "bin" / "sentinella-hap"),
+            "SENTINELLA_HAP_RCD": str(ROOT / "rc.d" / "sentinella-hap"),
+            "SENTINELLA_PLUGINS_ENV": str(hk_addon / "config" / "plugins.env"),
+            "CCU_REGA_URL": f"http://127.0.0.1:{rega.server_port}/rega.exe",
+        }
+
+        def run_hk_cgi(method="GET", query="", body=None, extra_env=None):
+            env = {**hk_env, "REQUEST_METHOD": method, "QUERY_STRING": query}
+            inp = b""
+            if body is not None:
+                inp = body.encode("utf-8") if isinstance(body, str) else body
+                env["CONTENT_LENGTH"] = str(len(inp))
+                env["CONTENT_TYPE"] = "application/json"
+            if extra_env:
+                env.update(extra_env)
+            res = subprocess.run(
+                [str(ROOT / "web" / "api" / "homekit.cgi")],
+                input=inp,
+                env=env,
+                capture_output=True,
+                timeout=10,
+            )
+            raw = res.stdout.decode("utf-8", errors="replace")
+            head, _, payload = raw.partition("\r\n\r\n")
+            if not payload:
+                head, _, payload = raw.partition("\n\n")
+            return head, json.loads(payload) if payload.strip() else {}, raw
+
+        # 34a. plugin_manager.cgi defaults homekit to false & rejects missing binary with 409
+        pm_get = subprocess.run(
+            [str(ROOT / "web" / "api" / "plugin_manager.cgi")],
+            env={**hk_env, "REQUEST_METHOD": "GET", "SMA_MONITOR_ADDON_DIR": str(hk_addon)},
+            capture_output=True, text=True, timeout=10,
+        )
+        pm_json = json.loads(pm_get.stdout.split("\n\n", 1)[1])
+        check(pm_json.get("plugins", {}).get("homekit") is False,
+              "plugin_manager.cgi defaults homekit to false", failures)
+
+        pm_body = json.dumps({"id": "homekit", "enabled": True}).encode()
+        pm_post = subprocess.run(
+            [str(ROOT / "web" / "api" / "plugin_manager.cgi")],
+            input=pm_body,
+            env={
+                **hk_env,
+                "REQUEST_METHOD": "POST",
+                "SMA_MONITOR_ADDON_DIR": str(hk_addon),
+                "CONTENT_TYPE": "application/json",
+                "CONTENT_LENGTH": str(len(pm_body)),
+                "HTTP_HOST": "ccu3.local",
+                "HTTP_ORIGIN": "http://ccu3.local",
+            },
+            capture_output=True, timeout=10,
+        )
+        pm_post_txt = pm_post.stdout.decode("utf-8", errors="replace")
+        check("409 Conflict" in pm_post_txt,
+              "plugin_manager.cgi returns 409 when sentinella-hap binary is missing", failures)
+
+        # 34b. GET status NEVER leaks Ed25519 keys or controller pairing LTPKs
+        st_head, st_body, st_raw = run_hk_cgi("GET", "action=status")
+        check(st_body.get("ok") is True and st_body.get("paired") is True
+              and st_body.get("setup_code") == "472-91-583"
+              and st_body.get("configuration_number") == 7
+              and st_body.get("setup_uri", "").startswith("X-HM://")
+              and st_body.get("installed") is False,
+              f"homekit.cgi GET status returns safe public metadata (got {st_body})", failures)
+        check(secret_ed not in st_raw and secret_ltpk not in st_raw and "ed25519" not in st_raw.lower(),
+              "homekit.cgi never leaks Ed25519 private keys or pairing LTPKs", failures)
+
+        # 34c. CSRF enforcement on POST
+        csrf_head, _, _ = run_hk_cgi(
+            "POST", "", json.dumps({"action": "reload"}),
+            {"HTTP_HOST": "ccu3.local", "HTTP_ORIGIN": "http://evil.example"},
+        )
+        check("403 Forbidden" in csrf_head, "homekit.cgi rejects cross-origin Origin", failures)
+
+        csrf_ref_head, _, _ = run_hk_cgi(
+            "POST", "", json.dumps({"action": "reload"}),
+            {"HTTP_HOST": "ccu3.local", "HTTP_REFERER": "http://evil.example/pwn.html"},
+        )
+        check("403 Forbidden" in csrf_ref_head, "homekit.cgi rejects cross-origin Referer", failures)
+
+        csrf_hdr_head, _, _ = run_hk_cgi(
+            "POST", "", json.dumps({"action": "reload"}),
+            {"HTTP_HOST": "ccu3.local"},
+        )
+        check("403 Forbidden" in csrf_hdr_head,
+              "homekit.cgi rejects POST without Origin/Referer/X-Requested-With", failures)
+
+        csrf_ct_head, _, _ = run_hk_cgi(
+            "POST", "", json.dumps({"action": "reload"}),
+            {"CONTENT_TYPE": "text/plain", "HTTP_HOST": "ccu3.local", "HTTP_ORIGIN": "http://ccu3.local"},
+        )
+        check("400 Bad Request" in csrf_ct_head,
+              "homekit.cgi rejects non-JSON Content-Type", failures)
+
+        same_origin = {"HTTP_HOST": "ccu3.local", "HTTP_ORIGIN": "http://ccu3.local"}
+
+        # 34d. ReGa injection & schema validation on save_whitelist
+        for label, bad_ch in [
+            ("ReGa injection", {"address": 'BidCos-RF.KEQ1:1");system.Exec("id");//', "name": "Bad", "kind": "contact"}),
+            ("invalid interface", {"address": "VirtualDevices.INT0001:1", "name": "Bad", "kind": "outlet"}),
+            ("path traversal", {"address": "HmIP-RF.../etc/passwd:1", "name": "Bad", "kind": "contact"}),
+            ("invalid kind", {"address": "HmIP-RF.0001ABC:1", "name": "Garage", "kind": "garage_door_opener"}),
+        ]:
+            h, _, _ = run_hk_cgi("POST", "", json.dumps({"action": "save_whitelist", "channels": [bad_ch]}), same_origin)
+            check("400 Bad Request" in h, f"homekit.cgi rejects {label}", failures)
+
+        # > 149 accessories rejected
+        too_many = [
+            {"address": f"HmIP-RF.DEV{i:04d}:1", "name": f"Ch {i}", "kind": "contact", "dimmable": False}
+            for i in range(150)
+        ]
+        tm_head, _, _ = run_hk_cgi("POST", "", json.dumps({"action": "save_whitelist", "channels": too_many}), same_origin)
+        check("400 Bad Request" in tm_head, "homekit.cgi rejects > 149 accessories", failures)
+
+        # Valid save_whitelist writes mode 600, deduplicates, coerces non-light dimmable=false
+        good_payload = {
+            "action": "save_whitelist",
+            "channels": [
+                {"address": "HmIP-RF.0001:1", "name": "Tor Garage", "kind": "contact", "dimmable": True},
+                {"address": "BidCos-RF.KEQ0002:1", "name": "Rollo Galerie", "kind": "cover", "dimmable": False},
+                {"address": "HmIP-RF.0001:1", "name": "Duplicate", "kind": "outlet", "dimmable": False},
+                {"address": "HmIP-RF.0003:1", "name": "Deckenlicht", "kind": "light", "dimmable": True},
+            ],
+        }
+        sv_head, sv_body, _ = run_hk_cgi("POST", "", json.dumps(good_payload), same_origin)
+        wl_path = hk_state / "whitelist.json"
+        check(sv_body.get("ok") is True and sv_body.get("exported") == 3
+              and (wl_path.stat().st_mode & 0o777) == 0o600,
+              "homekit.cgi save_whitelist persists deduped whitelist with mode 600", failures)
+        saved_chs = {c["address"]: c for c in sv_body.get("channels", [])}
+        check(saved_chs.get("HmIP-RF.0001:1", {}).get("dimmable") is False
+              and saved_chs.get("HmIP-RF.0001:1", {}).get("name") == "Tor Garage"
+              and saved_chs.get("HmIP-RF.0003:1", {}).get("dimmable") is True,
+              "homekit.cgi preserves exact 1:1 names and clears dimmable on contact sensors", failures)
+
+        # 34e. Symlink rejection: config.json symlink pointing at .env must not leak secrets
+        env_secret_file = hk_addon / ".env"
+        env_secret_file.write_text('{"setup_id":"LEAK","pin":"999-99-999"}\n')
+        sym_cfg = hk_state / "config.json"
+        real_cfg_backup = sym_cfg.read_text()
+        sym_cfg.unlink()
+        sym_cfg.symlink_to(env_secret_file)
+        _, sym_body, sym_raw = run_hk_cgi("GET", "action=status")
+        check("LEAK" not in sym_raw and sym_body.get("setup_id") != "LEAK",
+              "homekit.cgi refuses to follow config.json symlink", failures)
+        sym_cfg.unlink()
+        sym_cfg.write_text(real_cfg_backup)
+
+        # 34f. reset_pairing removes pairings + config.json while preserving whitelist + aid_map
+        _, rst_body, _ = run_hk_cgi("POST", "", json.dumps({"action": "reset_pairing"}), same_origin)
+        check(rst_body.get("ok") is True and rst_body.get("paired") is False
+              and not (hk_state / "config.json").exists()
+              and not list(hk_pairings.glob("*.json"))
+              and (hk_state / "whitelist.json").exists()
+              and (hk_state / "aid_map.json").exists(),
+              "homekit.cgi reset_pairing clears keys/pairings while keeping whitelist & aid_map", failures)
+
+        # 34g. build_addon.sh --with-hap bundles binary + rc.d/sentinella-hap with mode 755
+        hap_dist = tmp / "hap-dist"
+        fake_bin = tmp / "fake-sentinella-hap"
+        fake_bin.write_text("#!/bin/sh\nexit 0\n")
+        fake_bin.chmod(0o755)
+        b_hap = subprocess.run(
+            [str(ROOT / "tools" / "build_addon.sh"), "--with-hap", str(fake_bin)],
+            env={**os.environ, "SENTINELLA_DIST_DIR": str(hap_dist)},
+            capture_output=True, text=True, timeout=20,
+        )
+        check(b_hap.returncode == 0, f"build_addon.sh --with-hap succeeds (got {b_hap.returncode})", failures)
+        hap_tars = list(hap_dist.glob("sentinella-*-with-hap.tar.gz"))
+        check(len(hap_tars) == 1, "build_addon.sh --with-hap produces *-with-hap.tar.gz", failures)
+        if hap_tars:
+            hk_unpack = tmp / "hk-unpack"
+            hk_unpack.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["tar", "-xzf", str(hap_tars[0]), "-C", str(hk_unpack)], check=True)
+            check((hk_unpack / "bin" / "sentinella-hap").is_file()
+                  and (hk_unpack / "rc.d" / "sentinella-hap").is_file()
+                  and (hk_unpack / "web" / "homekit.html").is_file()
+                  and (hk_unpack / "web" / "api" / "homekit.cgi").is_file(),
+                  "with-hap archive contains binary, rc.d script, homekit.html, and homekit.cgi", failures)
 
 
     finally:

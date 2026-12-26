@@ -19,17 +19,25 @@ reasonable window for a fix before publishing details.
 
 ## Secrets in this project
 
-The add-on handles two secrets:
+The add-on handles these secrets:
 
 - `SMA_PASS` - the inverter WebUI password,
-- `SIGNAL_APIKEY` - the CallMeBot API key.
+- `SIGNAL_APIKEY` - the CallMeBot API key,
+- HomeKit Ed25519 keypairs and controller pairing keys (`LTPK`) inside `state/hap/` (when the optional HomeKit bridge is installed).
 
-Both live in `.env`, which is ignored by Git and installed with mode `600`.
+`.env` is ignored by Git and installed with mode `600`.
+`state/hap/` is ignored by Git, created with mode `700`, and all files inside it
+(`config.json`, `pairings/*.json`, `whitelist.json`, `aid_map.json`, `aid_cache.json`)
+are written atomically with mode `600`.
 The dashboard's `status.json` contains no credentials, session ids or API keys.
 The settings API reads `.env` on the CCU, but never returns `SIGNAL_APIKEY` or
 `SMA_PASS`; it reports only whether a value is stored, and an empty secret field
 keeps the existing value. Values are validated in POSIX shell, written to a
 private copy and moved into place atomically, and the file stays mode `600`.
+The HomeKit API (`web/api/homekit.cgi`) validates all channel addresses strictly
+against `^(BidCos-RF|HmIP-RF)\.[A-Za-z0-9_-]{1,32}:[0-9]{1,3}$` to prevent ReGa
+script injection, rejects symlinks, enforces the same-origin CSRF guard on all
+POST requests, and never returns Ed25519 keypairs or controller pairing keys.
 If you believe a secret was committed, rotate it immediately and remove it from
 the Git history, not only from the working tree.
 
