@@ -90,10 +90,20 @@ jobs:
           path: |
             sentinella-hap-*.tar.gz
             sentinella-hap-*.tar.gz.sha256
+
+  release:
+    name: Upload Release Assets
+    needs: build
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sentinella-hap-*
+          merge-multiple: true
       - name: Attach to GitHub Release
-        if: github.event_name == 'release'
-        permissions:
-          contents: write
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ github.event.release.tag_name }}" sentinella-hap-*.tar.gz sentinella-hap-*.tar.gz.sha256 --clobber
