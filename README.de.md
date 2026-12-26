@@ -323,7 +323,7 @@ curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8181/tclrega.exe
 
 ## Optionale HomeKit-Bridge (HAP)
 
-Sentinella bietet eine optionale, eigenständige Rust-Bridge (`musl`) für Apple HomeKit unter `hap-bridge/`. Sie ist standardmäßig deaktiviert (`0 MB` RAM, `0%` CPU) und wird separat ausgeliefert, damit der Kern unter `400 KB` bleibt. Details zu Architektur, Gerätetypen, Pairing, Flash-Schutz und Cross-Compilation stehen in [docs/HOMEKIT.md](docs/HOMEKIT.md).
+Sentinella bietet eine optionale, eigenständige Rust-Bridge (`musl`) für Apple HomeKit unter `hap-bridge/`. Sie ist standardmäßig deaktiviert (`0 MB` RAM, `0%` CPU; `~1,5 MB` RSS aktiv auf einer CCU3) und wird separat ausgeliefert, damit der Kern unter `400 KB` bleibt. Deployment per `./deploy.sh -H <ccu-ip> --with-hap <pfad-zu-sentinella-hap>` oder Paketierung per `./tools/build_addon.sh --with-hap <pfad>`. Ist die Bridge aktiv, führt der Button **Konfigurieren →** direkt auf der `HOMEKIT BRIDGE`-Kachel zur Konfigurationsseite. Details zu Architektur, Gerätetypen, Pairing, Flash-Schutz und Cross-Compilation stehen in [docs/HOMEKIT.md](docs/HOMEKIT.md).
 
 ## Tests und Entwicklung
 

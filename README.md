@@ -366,7 +366,7 @@ python3 tests/integration.py
 
 ## Optional HomeKit Bridge (HAP)
 
-Sentinella includes an optional, decoupled Rust (`musl`) Apple HomeKit bridge under `hap-bridge/`. It stays disabled by default (`0 MB` RAM, `0%` CPU) and ships separately so the core add-on stays under `400 KB`. See [docs/HOMEKIT.md](docs/HOMEKIT.md) for architecture, supported accessory types, pairing, flash protection, and cross-compilation.
+Sentinella includes an optional, decoupled Rust (`musl`) Apple HomeKit bridge under `hap-bridge/`. It stays disabled by default (`0 MB` RAM, `0%` CPU; `~1.5 MB` RSS when running on CCU3) and ships separately so the core add-on stays under `400 KB`. Deploy with `./deploy.sh -H <ccu-ip> --with-hap <path-to-sentinella-hap>` or package with `./tools/build_addon.sh --with-hap <path>`. Once enabled, jump directly to its configuration page via the **Configure →** button on the `HOMEKIT BRIDGE` dashboard card. See [docs/HOMEKIT.md](docs/HOMEKIT.md) for architecture, supported accessory types, pairing, flash protection, and cross-compilation.
 
 ## Troubleshooting
 

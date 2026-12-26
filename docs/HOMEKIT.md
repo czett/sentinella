@@ -10,8 +10,8 @@ The Sentinella POSIX shell core remains untouched and stays within its `<= 400 K
 - **HTTP client:** Minimal raw HTTP/1.1 client over `tokio::net::TcpStream` to `127.0.0.1:8181/rega.exe` (no `reqwest`, no `rustls`).
 - **Control script:** `/usr/local/etc/config/rc.d/sentinella-hap` (`start|stop|restart|reload|status|info`).
 - **Toggle:** Disabled by default (`PLUGIN_HOMEKIT='0'` in `config/plugins.env`), managed by daemon-aware `web/api/plugin_manager.cgi`. When disabled: `0 MB` RAM, `0%` CPU.
-- **Configuration UI:** `web/homekit.html` + `web/homekit.js` + `web/homekit.css`, reached via `Configure →` under `05 Extensions` in the Settings drawer. Uses Sentinella's Swiss Poster `style.css` tokens, light/dark themes, EN/DE translations, and a self-contained zero-dependency ISO/IEC 18004 inline SVG QR encoder (no CDN, matches strict CSP).
-- **Dashboard card:** Optional `state/plugins/homekit.json` (`stat` layout, `x / 149` exported accessories, badge `PAIRED` / `READY` / `STOPPED`), written atomically only when state, count, or `c#` changes.
+- **Configuration UI:** `web/homekit.html` + `web/homekit.js` + `web/homekit.css`, reached via the quick **Configure →** button directly on the `HOMEKIT BRIDGE` dashboard card or under `05 Extensions` in the Settings drawer. Uses Sentinella's Swiss Poster `style.css` tokens, light/dark themes, EN/DE translations, and a self-contained zero-dependency ISO/IEC 18004 inline SVG QR encoder (no CDN, matches strict CSP).
+- **Dashboard card:** Optional `state/plugins/homekit.json` (`stat` layout, `x / 149` exported accessories, badge `PAIRED` / `READY` / `STOPPED`, direct **Configure → / Konfigurieren →** button), written atomically only when state, count, or `c#` changes.
 
 ## Supported v1 Accessory Types
 
@@ -60,7 +60,8 @@ Note: `sentinella-hap` emits the standard 9th mDNS TXT record `sh=` (setup hash)
 ## Troubleshooting
 
 - **Bridge will not enable in Settings:** Verify `/usr/local/addons/sentinella/bin/sentinella-hap` exists and is executable (`chmod 755`). `plugin_manager.cgi` returns HTTP `409` if the binary is absent.
-- **Apple Home cannot discover the bridge:** `edgelink-libmdns` binds UDP `5353` with `SO_REUSEADDR` and `SO_REUSEPORT` so it can coexist with `avahi-daemon`. Check that your router/switch allows multicast `224.0.0.251:5353` (IGMP snooping / VLAN isolation) between your iPhone/HomePod and the CCU3.
+- **Apple Home stuck on "Connecting…":** Check that `sentinella-hap` is running, LAN firewall rules for TCP `32000` and UDP `5353` are present (`iptables -L INPUT -n | grep -E "32000|5353"`), and mDNS advertises your LAN IP rather than a VPN tunnel (`avahi-browse -rt _hap._tcp`). On CCU3 with `MODE = RESTRICTIVE`, `rc.d/sentinella-hap start` inserts those LAN-only rules automatically.
+- **New devices do not show up after saving:** Run `/usr/local/etc/config/rc.d/sentinella-hap restart` (the `reload` action already does a clean `stop` + `start` to avoid stale `SO_REUSEPORT` sockets), and force-close/reopen the Apple Home app if iOS caches the accessory list.
 - **ReGaHSS devices list is empty:** Ensure ReGaHSS is reachable at `http://127.0.0.1:8181/rega.exe`. Existing saved whitelist entries remain editable even if ReGaHSS is temporarily unreachable.
 - **Re-pairing after deleting the bridge in Apple Home:** Click **Reset Pairing** in `web/homekit.html`. This removes `state/hap/pairings/` and `state/hap/config.json` (generating a fresh `device_id`, Ed25519 keypair, and PIN) while preserving `whitelist.json` and `aid_map.json`.
 

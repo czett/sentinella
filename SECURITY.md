@@ -52,3 +52,8 @@ the Git history, not only from the working tree.
   settings API accepts only same-origin POSTs and writes only the documented
   fields. Do not expose the CCU3 web interface to the internet; use a VPN for
   remote access.
+- When the optional HomeKit bridge is started via `rc.d/sentinella-hap`, it
+  opens TCP `32000` and UDP `5353` strictly for private LAN / link-local
+  subnets (RFC1918, `fe80::/10`, `fc00::/7`) and mDNS multicast
+  (`224.0.0.251`, `ff02::fb`), and removes those rules on `stop`. Never expose
+  port `32000` to the internet.
