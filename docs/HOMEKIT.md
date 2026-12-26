@@ -6,7 +6,7 @@ The Sentinella POSIX shell core remains untouched and stays within its `<= 400 K
 
 ## Architecture
 
-- **Crate:** `hap-bridge/` (`sentinella-hap`), built on `edgelink-hap` (a patched fork of `hap-rs` with `if-addrs`, `edgelink-libmdns` teardown fix, graceful `Server::stop()`, and `bump_configuration_number()`). Stripped static `x86_64-unknown-linux-musl` binary: **1.6 MB** (release profile: `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`).
+- **Crate:** `hap-bridge/` (`sentinella-hap`), built on vendored patched copies of `edgelink-hap` and `edgelink-libmdns` (adding `sh=` setup hash TXT record and skipping `tun*`/`tap*`/`ppp*`/`wg*`/virtual VPN interfaces in mDNS `A` records). Stripped static binaries: **1.3 MB** (`armv7-unknown-linux-musleabihf`), **1.6 MB** (`x86_64-unknown-linux-musl`). Measured live CCU3 runtime memory: **~1.5 MB RSS** (`VmRSS: 1532 kB`).
 - **HTTP client:** Minimal raw HTTP/1.1 client over `tokio::net::TcpStream` to `127.0.0.1:8181/rega.exe` (no `reqwest`, no `rustls`).
 - **Control script:** `/usr/local/etc/config/rc.d/sentinella-hap` (`start|stop|restart|reload|status|info`).
 - **Toggle:** Disabled by default (`PLUGIN_HOMEKIT='0'` in `config/plugins.env`), managed by daemon-aware `web/api/plugin_manager.cgi`. When disabled: `0 MB` RAM, `0%` CPU.
@@ -34,7 +34,7 @@ Non-native energy metrics (Watts, kWh, dynamic tariffs) are intentionally skippe
 4. Select the CCU3 channels to bridge, adjust `kind` overrides if needed, and click **Save & Reload**.
 5. Scan the inline SVG QR code in Apple Home (or enter the 8-digit setup code manually).
 
-Note: `edgelink-hap` announces 8 mDNS TXT records (`c#`, `ff`, `id`, `md`, `pv`, `s#`, `sf`, `ci`). If Apple Home requests the manual code after scanning, enter the displayed `XXX-XX-XXX` code directly.
+Note: `sentinella-hap` emits the standard 9th mDNS TXT record `sh=` (setup hash) and filters out `tun*`/`tap*`/`ppp*`/`wg*` interfaces so Apple Home resolves the real LAN IPv4 address (e.g. `eth0`) instead of a CloudMatic VPN tunnel address. On CCU3 firmware with `MODE = RESTRICTIVE` firewall, `rc.d/sentinella-hap` automatically opens LAN-only (RFC1918 + `224.0.0.251`/`ff02::fb` multicast) rules for TCP `32000` and UDP `5353` on `start` and removes them on `stop`.
 
 ### Stable IDs & `c#`
 
@@ -48,11 +48,13 @@ Note: `edgelink-hap` announces 8 mDNS TXT records (`c#`, `ff`, `id`, `md`, `pv`,
 - **Write-on-change + atomic replace:** Every flash write compares serialized bytes first and skips writing if identical. Changes write to a temporary file, call `sync_all()`, and `rename()` atomically into place.
 - **Volatile tmpfs only:** `/tmp/sentinella-hap/sentinella-hap.pid` and `/tmp/sentinella-hap/status.json` live purely in RAM.
 - **Dashboard card deduplication:** `state/plugins/homekit.json` ignores timestamp-only differences and is rewritten only on status/count/`c#` changes.
-- **RF duty cycle protection:** Read polling queries ReGaHSS locally (`0%` RF duty cycle). Writable slider updates (`WindowCovering`, dimmable `Lightbulb`) are debounced per channel (`SENTINELLA_HAP_DEBOUNCE_MS`, default `400 ms`) so only the final target value is sent.
+- **RF duty cycle protection:** Read polling queries ReGaHSS locally (`0%` RF duty cycle). Writable slider updates (`WindowCovering`, dimmable `Lightbulb`) are debounced per channel (`SENTINELLA_HAP_DEBOUNCE_MS`, default `400 ms`), and `PollGuard` suppresses `on_update` callbacks during poll updates so polled values never echo back to CCU3. For `WindowCovering`, `TargetPosition` stays pinned while `WORKING=true` (or within a 5 s command grace window) so moving shutters do not bounce.
+- **ReGaHSS encoding & filtering:** `web/api/homekit.cgi?action=devices` filters out virtual/non-v1 channel types (`VIRTUAL_KEY`, `KEY`, `MAINTENANCE`, `SMOKE_DETECTOR`) and converts raw CCU3 ISO-8859-1 umlauts to valid UTF-8.
 
 ## Signals & Lifecycle
 
-- `SIGHUP` (`rc.d/sentinella-hap reload`): sets an atomic flag only (no I/O inside the signal handler). The async loop reloads `whitelist.json`, stops the server cleanly, recalculates `c#` if needed, and restarts in-process.
+- **`rc.d/sentinella-hap reload`:** performs a clean `stop` + `start` (`< 1 s`) so `edgelink-libmdns` never leaks stale `SO_REUSEPORT` UDP `5353` sockets across accessory schema reloads.
+- `SIGHUP`: still handled in-process via an atomic flag (no I/O inside the signal handler).
 - `SIGTERM` / `SIGINT` (`rc.d/sentinella-hap stop`): flushes pending debounced writes, calls `server.stop().await` to send mDNS goodbye packets, updates `status.json` to `STOPPED`, and exits cleanly.
 
 ## Troubleshooting
