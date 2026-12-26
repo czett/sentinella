@@ -140,13 +140,14 @@ fn decode_chunked(mut data: &[u8]) -> Result<Vec<u8>, String> {
 pub struct ChannelReading {
     pub state: Option<bool>,
     pub level: Option<f64>,
+    pub working: Option<bool>,
     pub low_battery: Option<bool>,
 }
 
 /// Builds a batch ReGa script to read all whitelisted channels in one local
 /// HTTP call (0% RF duty cycle). Every address is strictly re-validated.
 pub fn build_batch_read_script(channels: &[ChannelEntry]) -> String {
-    let mut script = String::with_capacity(channels.len() * 320);
+    let mut script = String::with_capacity(channels.len() * 384);
     for (idx, ch) in channels.iter().enumerate() {
         if !is_valid_channel_address(&ch.address) {
             continue;
@@ -163,12 +164,15 @@ pub fn build_batch_read_script(channels: &[ChannelEntry]) -> String {
         };
         script.push_str(&format!(
             "var dpV{idx}=dom.GetObject(\"{iface}.{addr}.{dp}\");\
+             var dpW{idx}=dom.GetObject(\"{iface}.{addr}.WORKING\");\
              var dpB{idx}=dom.GetObject(\"{iface}.{serial}:0.LOWBAT\");\
              var v{idx}=\"MISSING\";\
+             var w{idx}=\"0\";\
              var b{idx}=\"0\";\
              if(dpV{idx}){{v{idx}=dpV{idx}.Value();}}\
+             if(dpW{idx}){{w{idx}=dpW{idx}.Value();}}\
              if(dpB{idx}){{b{idx}=dpB{idx}.Value();}}\
-             WriteLine(\"HAP|{iface}.{addr}|{dp}|\"#v{idx}#\"|\"#b{idx});\n"
+             WriteLine(\"HAP|{iface}.{addr}|{dp}|\"#v{idx}#\"|\"#b{idx}#\"|\"#w{idx});\n"
         ));
     }
     script
@@ -181,11 +185,12 @@ pub fn parse_batch_read_response(resp: &str) -> HashMap<String, ChannelReading> 
         let Some(rest) = line.strip_prefix("HAP|") else {
             continue;
         };
-        let mut parts = rest.splitn(4, '|');
+        let mut parts = rest.splitn(5, '|');
         let Some(addr) = parts.next() else { continue };
         let Some(dp) = parts.next() else { continue };
         let Some(val) = parts.next() else { continue };
         let lowbat_raw = parts.next().unwrap_or("0");
+        let working_raw = parts.next().unwrap_or("0");
 
         if !is_valid_channel_address(addr) || val == "MISSING" {
             continue;
@@ -196,12 +201,18 @@ pub fn parse_batch_read_response(resp: &str) -> HashMap<String, ChannelReading> 
             "false" | "0" => Some(false),
             _ => None,
         };
+        let working = match working_raw.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" => Some(true),
+            "false" | "0" => Some(false),
+            _ => None,
+        };
 
         let reading = if dp == "LEVEL" {
             let level = val_lc.parse::<f64>().ok().map(|v| v.clamp(0.0, 1.0));
             ChannelReading {
                 state: level.map(|l| l > 0.0),
                 level,
+                working,
                 low_battery,
             }
         } else {
@@ -213,6 +224,7 @@ pub fn parse_batch_read_response(resp: &str) -> HashMap<String, ChannelReading> 
             ChannelReading {
                 state: st,
                 level: None,
+                working,
                 low_battery,
             }
         };
@@ -266,13 +278,17 @@ mod tests {
 
     #[test]
     fn parses_chunked_http_response() {
-        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n19\r\nHAP|HmIP-RF.A:1|STATE|1|0\r\n0\r\n\r\n";
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1b\r\nHAP|HmIP-RF.A:1|STATE|1|0|1\r\n0\r\n\r\n";
         let text = decode_http_response(raw).unwrap();
         let parsed = parse_batch_read_response(&text);
         assert_eq!(parsed.get("HmIP-RF.A:1").and_then(|r| r.state), Some(true));
         assert_eq!(
             parsed.get("HmIP-RF.A:1").and_then(|r| r.low_battery),
             Some(false)
+        );
+        assert_eq!(
+            parsed.get("HmIP-RF.A:1").and_then(|r| r.working),
+            Some(true)
         );
     }
 

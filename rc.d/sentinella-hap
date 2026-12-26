@@ -154,12 +154,9 @@ stop_daemon() {
 }
 
 reload_daemon() {
-    _pid=$(read_pid) || return 1
-    if ! kill -0 "$_pid" 2>/dev/null; then
-        rm -f "$PID_FILE" 2>/dev/null || true
-        return 1
-    fi
-    kill -HUP "$_pid" 2>/dev/null
+    # Clean restart avoids stale SO_REUSEPORT UDP 5353 sockets inside libmdns.
+    stop_daemon
+    start_daemon
 }
 
 case "${1:-}" in

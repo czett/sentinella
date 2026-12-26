@@ -253,6 +253,7 @@ async fn main() {
             args.debounce_delay,
         ));
 
+        let c_num = server.config_pointer().lock().await.configuration_number;
         let status = RuntimeStatus::build(StatusSnapshot {
             running: true,
             pairings_count,
