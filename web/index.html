@@ -693,6 +693,17 @@
                         <input class="input" id="tibber-token" name="tibber_token" type="password" autocomplete="new-password" placeholder="••••••">
                     </label>
                 </div>
+
+                <label class="switch-row" for="plugin-toggle-homekit">
+                    <span class="switch-copy">
+                        <span class="field-label" data-i18n="pluginNameHomekit">HomeKit Bridge (HAP)</span>
+                        <span class="field-note" data-i18n="homekitNote">Optional static Rust Apple HomeKit bridge for selected CCU3 channels.</span>
+                    </span>
+                    <input class="switch plugin-toggle" id="plugin-toggle-homekit" data-plugin-id="homekit" type="checkbox" role="switch">
+                </label>
+                <div class="plugin-settings" id="homekit-settings-link">
+                    <a class="button button-outline" href="./homekit.html" data-i18n="homekitConfigure">Configure →</a>
+                </div>
             </fieldset>
 
             <div class="drawer-actions">

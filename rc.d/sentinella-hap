@@ -1,0 +1,153 @@
+#!/bin/sh
+# =============================================================================
+#  Sentinella HomeKit Bridge (HAP) - CCU3 / RaspberryMatic rc.d script
+# =============================================================================
+#  Installed as /usr/local/etc/config/rc.d/sentinella-hap (mode 755).
+#  Manages the optional standalone Rust binary `sentinella-hap`.
+#
+#  When PLUGIN_HOMEKIT is 0/disabled or the binary is absent, start is a clean
+#  no-op (0 MB RAM, 0% CPU). Transient PID/status files live solely in tmpfs
+#  (/tmp/sentinella-hap) to avoid CCU3 flash wear.
+# =============================================================================
+
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 077
+
+ADDON_DIR=${SENTINELLA_ADDON_DIR:-/usr/local/addons/sentinella}
+HAP_BIN=${SENTINELLA_HAP_BIN:-$ADDON_DIR/bin/sentinella-hap}
+PLUGINS_ENV=${SENTINELLA_PLUGINS_ENV:-$ADDON_DIR/config/plugins.env}
+STATE_HAP_DIR=${SENTINELLA_HAP_STATE_DIR:-$ADDON_DIR/state/hap}
+RUN_DIR=${SENTINELLA_HAP_RUN_DIR:-/tmp/sentinella-hap}
+PID_FILE="$RUN_DIR/sentinella-hap.pid"
+
+plugin_enabled() {
+    [ "${SENTINELLA_HAP_FORCE:-0}" = "1" ] && return 0
+    [ -f "$PLUGINS_ENV" ] && [ ! -L "$PLUGINS_ENV" ] || return 1
+    _v=$(sed -n 's/^[[:space:]]*PLUGIN_HOMEKIT[[:space:]]*=[[:space:]]*//p' "$PLUGINS_ENV" 2>/dev/null \
+        | tail -n 1 | tr -d "\"' \r")
+    case "$_v" in
+        1|true|TRUE|on|ON|yes|YES) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+read_pid() {
+    [ -f "$PID_FILE" ] && [ ! -L "$PID_FILE" ] || return 1
+    _pid=$(sed -n '1p' "$PID_FILE" 2>/dev/null | tr -d '[:space:]')
+    case "$_pid" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    printf '%s\n' "$_pid"
+}
+
+is_running() {
+    _pid=$(read_pid) || return 1
+    kill -0 "$_pid" 2>/dev/null
+}
+
+ensure_dirs() {
+    mkdir -p "$STATE_HAP_DIR" "$RUN_DIR" 2>/dev/null || return 1
+    chmod 700 "$STATE_HAP_DIR" "$RUN_DIR" 2>/dev/null || true
+}
+
+start_daemon() {
+    if [ ! -x "$HAP_BIN" ]; then
+        printf 'sentinella-hap binary not installed (%s)\n' "$HAP_BIN" >&2
+        return 1
+    fi
+    if ! plugin_enabled; then
+        return 0
+    fi
+    if is_running; then
+        return 0
+    fi
+    ensure_dirs || return 1
+    rm -f "$PID_FILE" 2>/dev/null || true
+
+    SENTINELLA_ADDON_DIR="$ADDON_DIR" \
+    SENTINELLA_HAP_STATE_DIR="$STATE_HAP_DIR" \
+    SENTINELLA_HAP_RUN_DIR="$RUN_DIR" \
+    "$HAP_BIN" --state-dir "$STATE_HAP_DIR" --run-dir "$RUN_DIR" --addon-dir "$ADDON_DIR" \
+        >/dev/null 2>&1 &
+    _new_pid=$!
+    printf '%s\n' "$_new_pid" > "$PID_FILE.tmp.$$" 2>/dev/null && \
+        chmod 600 "$PID_FILE.tmp.$$" 2>/dev/null && \
+        mv -f "$PID_FILE.tmp.$$" "$PID_FILE" 2>/dev/null || rm -f "$PID_FILE.tmp.$$" 2>/dev/null || true
+
+    # Short grace check so immediate startup failures surface clearly.
+    sleep 1
+    if ! kill -0 "$_new_pid" 2>/dev/null; then
+        rm -f "$PID_FILE" 2>/dev/null || true
+        return 1
+    fi
+    return 0
+}
+
+stop_daemon() {
+    _pid=$(read_pid) || {
+        rm -f "$PID_FILE" 2>/dev/null || true
+        return 0
+    }
+    if kill -0 "$_pid" 2>/dev/null; then
+        kill -TERM "$_pid" 2>/dev/null || true
+        _i=0
+        while [ "$_i" -lt 25 ]; do
+            if ! kill -0 "$_pid" 2>/dev/null; then
+                break
+            fi
+            # BusyBox sleep supports integer seconds; fall back gracefully.
+            sleep 0.2 2>/dev/null || sleep 1
+            _i=$((_i + 1))
+        done
+        if kill -0 "$_pid" 2>/dev/null; then
+            kill -KILL "$_pid" 2>/dev/null || true
+        fi
+    fi
+    rm -f "$PID_FILE" 2>/dev/null || true
+    return 0
+}
+
+reload_daemon() {
+    _pid=$(read_pid) || return 1
+    if ! kill -0 "$_pid" 2>/dev/null; then
+        rm -f "$PID_FILE" 2>/dev/null || true
+        return 1
+    fi
+    kill -HUP "$_pid" 2>/dev/null
+}
+
+case "${1:-}" in
+    ""|start)
+        start_daemon
+        ;;
+    stop)
+        stop_daemon
+        ;;
+    restart)
+        stop_daemon
+        start_daemon
+        ;;
+    reload)
+        reload_daemon
+        ;;
+    status)
+        if is_running; then
+            printf 'running (pid %s)\n' "$(read_pid)"
+            exit 0
+        else
+            printf 'stopped\n'
+            exit 1
+        fi
+        ;;
+    info)
+        printf 'Info: <b>Sentinella HomeKit Bridge (HAP)</b><br>Optional static Rust HAP bridge for Homematic CCU3 / RaspberryMatic.<br>\n'
+        printf 'Name: Sentinella HomeKit\n'
+        printf 'Config-Url: /addons/sentinella/homekit.html\n'
+        ;;
+    *)
+        printf 'Usage: %s {start|stop|restart|reload|status|info}\n' "$0" >&2
+        exit 1
+        ;;
+esac
+exit $?

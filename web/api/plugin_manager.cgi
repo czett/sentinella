@@ -54,7 +54,8 @@ PLUGIN_TABLE='10_ccu_health PLUGIN_CCU_HEALTH ccu_health.json
 15_weather PLUGIN_WEATHER weather.json
 20_renault_zoe PLUGIN_RENAULT_ZOE renault_zoe.json
 30_forecast_solar PLUGIN_FORECAST_SOLAR forecast_solar.json
-40_ccu_sensors PLUGIN_CCU_SENSORS ccu_sensors.json'
+40_ccu_sensors PLUGIN_CCU_SENSORS ccu_sensors.json
+homekit PLUGIN_HOMEKIT homekit.json'
 
 headers() {
     [ -n "$1" ] && printf 'Status: %s\r\n' "$1"
@@ -82,7 +83,7 @@ flag_value() {
         1|true|TRUE|on|ON|yes|YES) printf '1' ;;
         0|false|FALSE|off|OFF|no|NO) printf '0' ;;
         *)
-            if [ "$1" = "PLUGIN_FORECAST_SOLAR" ] || [ "$1" = "PLUGIN_RENAULT_ZOE" ] || [ "$1" = "PLUGIN_CCU_SENSORS" ]; then
+            if [ "$1" = "PLUGIN_FORECAST_SOLAR" ] || [ "$1" = "PLUGIN_RENAULT_ZOE" ] || [ "$1" = "PLUGIN_CCU_SENSORS" ] || [ "$1" = "PLUGIN_HOMEKIT" ]; then
                 printf '0'
             else
                 printf '1'
@@ -192,6 +193,14 @@ case "$REQ_EN" in
     *) fail "400 Bad Request" "Field enabled must be true or false." ;;
 esac
 
+# Daemon-backed extension: verify the optional binary exists before enabling.
+if [ "$REQ_ID" = "homekit" ] && [ "$NEW" = "1" ]; then
+    _hap_bin=${SENTINELLA_HAP_BIN:-$ADDON_DIR/bin/sentinella-hap}
+    if [ ! -x "$_hap_bin" ] || [ -L "$_hap_bin" ]; then
+        fail "409 Conflict" "HomeKit bridge binary is not installed."
+    fi
+fi
+
 # --- Persist atomically under a mkdir lock ---
 mkdir -p "$ADDON_DIR/config" 2>/dev/null
 _tries=0
@@ -223,8 +232,28 @@ chmod 600 "$TMP" 2>/dev/null
 mv -f "$TMP" "$PLUGINS_ENV" || { rm -f "$TMP"; fail "500 Internal Server Error" "Cannot write plugin config."; }
 sync 2>/dev/null || true
 
-# Disabling hides the card immediately instead of waiting for the next run.
-if [ "$NEW" = "0" ] && [ -f "$STATE_DIR/$TARGET_CARD" ]; then
+# Daemon-backed HomeKit extension vs. cron-driven shell plugins.
+if [ "$REQ_ID" = "homekit" ]; then
+    _hap_rcd=${SENTINELLA_HAP_RCD:-/usr/local/etc/config/rc.d/sentinella-hap}
+    if [ ! -x "$_hap_rcd" ] && [ -x "$ADDON_DIR/rc.d/sentinella-hap" ]; then
+        _hap_rcd="$ADDON_DIR/rc.d/sentinella-hap"
+    fi
+    if [ "$NEW" = "0" ]; then
+        if [ -x "$_hap_rcd" ]; then
+            SENTINELLA_ADDON_DIR="$ADDON_DIR" SENTINELLA_PLUGINS_ENV="$PLUGINS_ENV" \
+                "$_hap_rcd" stop >/dev/null 2>&1 || true
+        fi
+        if [ -f "$STATE_DIR/$TARGET_CARD" ]; then
+            rm -f "$STATE_DIR/$TARGET_CARD" 2>/dev/null || true
+        fi
+    elif [ "$NEW" = "1" ]; then
+        if [ -x "$_hap_rcd" ]; then
+            SENTINELLA_ADDON_DIR="$ADDON_DIR" SENTINELLA_PLUGINS_ENV="$PLUGINS_ENV" \
+                "$_hap_rcd" start >/dev/null 2>&1 || true
+        fi
+    fi
+elif [ "$NEW" = "0" ] && [ -f "$STATE_DIR/$TARGET_CARD" ]; then
+    # Disabling hides the card immediately instead of waiting for the next run.
     rm -f "$STATE_DIR/$TARGET_CARD" 2>/dev/null || true
 elif [ "$NEW" = "1" ]; then
     SCRIPT="${ADDON_DIR}/plugins.d/${REQ_ID}.sh"
