@@ -1,0 +1,61 @@
+# Fork of https://github.com/ewilken/hap-rs @ acf45bdb (2023-04-13, crates.io 0.1.0-pre.15),
+# published as `edgelink-hap` so the EdgeLinkd patches can be used from crates.io. The Rust
+# library name stays `hap`, so dependents need no source changes. Local modifications are
+# documented in PATCHES.md — read it before updating this copy.
+[package]
+name = "edgelink-hap"
+version = "0.1.1"
+authors = ["Elias Wilken <elias@wlkn.io>"]
+edition = "2021"
+description = "Rust implementation of the Apple HomeKit Accessory Protocol (HAP) (EdgeLinkd fork with runtime service patches)"
+documentation = "https://docs.rs/edgelink-hap"
+homepage = "https://github.com/sezabart/edgelink-nodes-homekit"
+repository = "https://github.com/sezabart/edgelink-nodes-homekit"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+keywords = ["apple", "homekit", "hap", "accessory"]
+categories = ["hardware-support"]
+
+# The published crate does not need the code generator.
+exclude = ["codegen"]
+
+[lib]
+name = "hap"
+
+[dependencies]
+aead = "0.4"
+async-trait = "0.1"
+byteorder = "1.3"
+bytes = "1.0"
+chacha20poly1305 = "0.8"
+ed25519-dalek = { version = "1.0", features = ["std", "serde"] }
+erased-serde = "0.3"
+macaddr = { version = "1.0.1", features = ["serde"] }
+futures = "0.3"
+# EdgeLinkd patch (1/3): upstream uses `get_if_addrs = "0.5"`, which conflicts with the
+# `if-addrs` crate pulled in by `libmdns` — both link the native `ifaddrs` library and
+# cargo refuses two `links = "ifaddrs"` packages in one graph. See PATCHES.md.
+if-addrs = "0.6"
+hkdf = "0.11"
+hyper = { version = "0.14", features = ["server", "http1"] }
+# Patched libmdns, published as `edgelink-libmdns` with the same Rust crate name.
+libmdns = { package = "edgelink-libmdns", version = "0.6.3", path = "../libmdns" }
+log = "0.4"
+num = "0.2"
+rand = "0.7"
+serde = { version = "1.0", features = ["rc", "derive"] }
+serde_json = "1.0"
+sha2 = "0.9"
+signature = "1.1"
+srp = "0.5"
+thiserror = "1.0"
+tokio = { version = "1.8", features = ["macros", "sync"] }
+url = "2.1"
+uuid = { version = "0.8", features = ["v4", "serde"] }
+x25519-dalek = "0.6"
+
+# Upstream's dev-dependencies, needed by the examples.
+[dev-dependencies]
+env_logger = "0.8"
+serde = { version = "1.0", features = ["derive"] }
+tokio = { version = "1.8", features = ["rt-multi-thread", "time", "macros"] }

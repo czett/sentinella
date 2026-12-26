@@ -416,7 +416,7 @@ emit_whitelist_channels() {
             if (!valid_addr(addr) || !valid_kind(kind)) continue
             if (seen[addr]) continue
             seen[addr] = 1
-            if (length(name) > 64) name = substr(name, 1, 64)
+            if (length(name) > 128) name = substr(name, 1, 128)
             if (kind != "light") dim = "false"
             if (cnt > 0) out = out ","
             out = out sprintf("{\"address\":\"%s\",\"name\":\"%s\",\"kind\":\"%s\",\"dimmable\":%s}", jesc(addr), jesc(name), kind, dim)
@@ -534,13 +534,15 @@ foreach(cid, dom.GetObject(ID_CHANNELS).EnumUsedIDs()) {
     object iface = dom.GetObject(ch.Interface());
     if (iface) { ifName = iface.Name(); }
     if ((ifName == "BidCos-RF") || (ifName == "HmIP-RF")) {
-      object dpLvl = ch.DPByHssDP("LEVEL");
-      object dpSt = ch.DPByHssDP("STATE");
-      if (dpLvl || dpSt) {
-        string dpName = "";
-        if (dpLvl) { dpName = "LEVEL"; } else { dpName = "STATE"; }
-        string nm = ch.Name();
-        WriteLine("DEV|" # ifName # "." # addr # "|" # ifName # "|" # hss # "|" # dpName # "|" # nm);
+      if ((hss != "VIRTUAL_KEY") && (hss != "KEY") && (hss != "MAINTENANCE") && (hss != "SMOKE_DETECTOR") && (hss != "SMOKE_DETECTOR_TEAM") && (hss != "WEATHER_TRANSMIT")) {
+        object dpLvl = ch.DPByHssDP("LEVEL");
+        object dpSt = ch.DPByHssDP("STATE");
+        if (dpLvl || dpSt) {
+          string dpName = "";
+          if (dpLvl) { dpName = "LEVEL"; } else { dpName = "STATE"; }
+          string nm = ch.Name();
+          WriteLine("DEV|" # ifName # "." # addr # "|" # ifName # "|" # hss # "|" # dpName # "|" # nm);
+        }
       }
     }
   }
@@ -566,7 +568,33 @@ foreach(cid, dom.GetObject(ID_CHANNELS).EnumUsedIDs()) {
         }
     }')
 
-    _devs=$(printf '%s\n' "$_raw" | awk -F'|' -v wl="$_wl_addrs" '
+    _devs=$(printf '%s\n' "$_raw" | LC_ALL=C awk -F'|' -v wl="$_wl_addrs" '
+    function latin1_to_utf8(s,    out, i, n, c, b, c2, b2) {
+        out = ""; i = 1; n = length(s)
+        while (i <= n) {
+            c = substr(s, i, 1)
+            b = ord[c]
+            if (b == "") { out = out c; i++; continue }
+            if (b < 128) {
+                out = out c
+                i++
+            } else if (b >= 194 && b <= 223 && i < n) {
+                # Preserve already-valid 2-byte UTF-8 sequence.
+                c2 = substr(s, i + 1, 1); b2 = ord[c2]
+                if (b2 >= 128 && b2 <= 191) {
+                    out = out c c2
+                    i += 2
+                } else {
+                    out = out sprintf("%c%c", 192 + int(b / 64), 128 + (b % 64))
+                    i++
+                }
+            } else {
+                out = out sprintf("%c%c", 192 + int(b / 64), 128 + (b % 64))
+                i++
+            }
+        }
+        return out
+    }
     function jesc(s) {
         gsub(/\\/, "\\\\", s)
         gsub(/"/, "\\\"", s)
@@ -600,6 +628,7 @@ foreach(cid, dom.GetObject(ID_CHANNELS).EnumUsedIDs()) {
         return "contact"
     }
     BEGIN {
+        for (bi = 0; bi < 256; bi++) ord[sprintf("%c", bi)] = bi
         n_wl = split(wl, arr, "\n")
         for (i = 1; i <= n_wl; i++) {
             if (arr[i] != "") selected[arr[i]] = 1
@@ -615,10 +644,12 @@ foreach(cid, dom.GetObject(ID_CHANNELS).EnumUsedIDs()) {
         gsub(/\r/, "", addr); gsub(/\r/, "", iface); gsub(/\r/, "", hss)
         gsub(/\r/, "", dp); gsub(/\r/, "", nm)
         if (!valid_addr(addr)) next
+        if (hss == "VIRTUAL_KEY" || hss == "KEY" || hss == "MAINTENANCE" || hss == "SMOKE_DETECTOR" || hss == "SMOKE_DETECTOR_TEAM" || hss == "WEATHER_TRANSMIT") next
         if (seen[addr]) next
         seen[addr] = 1
+        nm = latin1_to_utf8(nm)
         if (nm == "") nm = addr
-        if (length(nm) > 64) nm = substr(nm, 1, 64)
+        if (length(nm) > 128) nm = substr(nm, 1, 128)
         kind = suggest_kind(hss, dp, nm)
         dim = (kind == "light" && dp == "LEVEL") ? "true" : "false"
         sel = selected[addr] ? "true" : "false"
@@ -798,7 +829,7 @@ case "$ACTION" in
                 cnt++
                 if (cnt > 149) { print "ERR:Maximum 149 accessories allowed."; exit 1 }
                 if (name == "") name = addr
-                if (length(name) > 64) name = substr(name, 1, 64)
+                if (length(name) > 128) name = substr(name, 1, 128)
                 if (kind != "light") dim = "false"
                 if (cnt > 1) out = out ","
                 out = out sprintf("{\"address\":\"%s\",\"name\":\"%s\",\"kind\":\"%s\",\"dimmable\":%s}", jesc(addr), jesc(name), kind, dim)

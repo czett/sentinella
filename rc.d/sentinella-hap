@@ -16,10 +16,53 @@ umask 077
 
 ADDON_DIR=${SENTINELLA_ADDON_DIR:-/usr/local/addons/sentinella}
 HAP_BIN=${SENTINELLA_HAP_BIN:-$ADDON_DIR/bin/sentinella-hap}
+HAP_PORT=${SENTINELLA_HAP_PORT:-32000}
 PLUGINS_ENV=${SENTINELLA_PLUGINS_ENV:-$ADDON_DIR/config/plugins.env}
 STATE_HAP_DIR=${SENTINELLA_HAP_STATE_DIR:-$ADDON_DIR/state/hap}
 RUN_DIR=${SENTINELLA_HAP_RUN_DIR:-/tmp/sentinella-hap}
 PID_FILE="$RUN_DIR/sentinella-hap.pid"
+
+firewall_add() {
+    [ "${SENTINELLA_HAP_SKIP_FIREWALL:-0}" = "1" ] && return 0
+    if command -v iptables >/dev/null 2>&1; then
+        for _cidr in 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12; do
+            iptables -C INPUT -p tcp -s "$_cidr" --dport "$HAP_PORT" -m state --state NEW -j ACCEPT 2>/dev/null \
+                || iptables -A INPUT -p tcp -s "$_cidr" --dport "$HAP_PORT" -m state --state NEW -j ACCEPT 2>/dev/null || true
+            iptables -C INPUT -p udp -s "$_cidr" --dport 5353 -j ACCEPT 2>/dev/null \
+                || iptables -A INPUT -p udp -s "$_cidr" --dport 5353 -j ACCEPT 2>/dev/null || true
+        done
+        iptables -C INPUT -p udp -d 224.0.0.251 --dport 5353 -j ACCEPT 2>/dev/null \
+            || iptables -A INPUT -p udp -d 224.0.0.251 --dport 5353 -j ACCEPT 2>/dev/null || true
+    fi
+    if command -v ip6tables >/dev/null 2>&1; then
+        for _cidr6 in fe80::/10 fc00::/7; do
+            ip6tables -C INPUT -p tcp -s "$_cidr6" --dport "$HAP_PORT" -m state --state NEW -j ACCEPT 2>/dev/null \
+                || ip6tables -A INPUT -p tcp -s "$_cidr6" --dport "$HAP_PORT" -m state --state NEW -j ACCEPT 2>/dev/null || true
+            ip6tables -C INPUT -p udp -s "$_cidr6" --dport 5353 -j ACCEPT 2>/dev/null \
+                || ip6tables -A INPUT -p udp -s "$_cidr6" --dport 5353 -j ACCEPT 2>/dev/null || true
+        done
+        ip6tables -C INPUT -p udp -d ff02::fb --dport 5353 -j ACCEPT 2>/dev/null \
+            || ip6tables -A INPUT -p udp -d ff02::fb --dport 5353 -j ACCEPT 2>/dev/null || true
+    fi
+}
+
+firewall_del() {
+    [ "${SENTINELLA_HAP_SKIP_FIREWALL:-0}" = "1" ] && return 0
+    if command -v iptables >/dev/null 2>&1; then
+        for _cidr in 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12; do
+            iptables -D INPUT -p tcp -s "$_cidr" --dport "$HAP_PORT" -m state --state NEW -j ACCEPT 2>/dev/null || true
+            iptables -D INPUT -p udp -s "$_cidr" --dport 5353 -j ACCEPT 2>/dev/null || true
+        done
+        iptables -D INPUT -p udp -d 224.0.0.251 --dport 5353 -j ACCEPT 2>/dev/null || true
+    fi
+    if command -v ip6tables >/dev/null 2>&1; then
+        for _cidr6 in fe80::/10 fc00::/7; do
+            ip6tables -D INPUT -p tcp -s "$_cidr6" --dport "$HAP_PORT" -m state --state NEW -j ACCEPT 2>/dev/null || true
+            ip6tables -D INPUT -p udp -s "$_cidr6" --dport 5353 -j ACCEPT 2>/dev/null || true
+        done
+        ip6tables -D INPUT -p udp -d ff02::fb --dport 5353 -j ACCEPT 2>/dev/null || true
+    fi
+}
 
 plugin_enabled() {
     [ "${SENTINELLA_HAP_FORCE:-0}" = "1" ] && return 0
@@ -63,6 +106,7 @@ start_daemon() {
         return 0
     fi
     ensure_dirs || return 1
+    firewall_add
     rm -f "$PID_FILE" 2>/dev/null || true
 
     SENTINELLA_ADDON_DIR="$ADDON_DIR" \
@@ -105,6 +149,7 @@ stop_daemon() {
         fi
     fi
     rm -f "$PID_FILE" 2>/dev/null || true
+    firewall_del
     return 0
 }
 

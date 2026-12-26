@@ -201,8 +201,6 @@ dependencies = [
 [[package]]
 name = "edgelink-hap"
 version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aade91db13d263ad81cc209b3bfd9758f4be4772b169eddcdef65ce1c7277607"
 dependencies = [
  "aead",
  "async-trait",
@@ -235,8 +233,6 @@ dependencies = [
 [[package]]
 name = "edgelink-libmdns"
 version = "0.6.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1933c24dbd1de076ea0ab5d7cffe172ae97c43817e285ecb59cfd865a4645836"
 dependencies = [
  "byteorder",
  "futures-util",

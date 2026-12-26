@@ -37,6 +37,8 @@ SKIP_WEB=0
 SKIP_TEST=0
 DRY_RUN=0
 WIPE=0
+WITH_HAP=0
+HAP_BIN_SRC=
 
 usage() {
     cat <<'EOF'
@@ -55,6 +57,7 @@ Options:
       --skip-web         Do not install the dashboard files
       --skip-test        Do not run a first check after deployment
       --wipe             Uninstall Sentinella remotely and exit
+      --with-hap [PATH]  Install optional sentinella-hap static binary
       --demo             Deprecated: mock plugin cards are no longer shipped
   -h, --help             Show this help
 
@@ -125,6 +128,16 @@ while [ "$#" -gt 0 ]; do
             WIPE=1
             shift
             ;;
+        --with-hap)
+            WITH_HAP=1
+            shift
+            if [ "$#" -gt 0 ]; then
+                case "$1" in
+                    -*) ;;
+                    *) HAP_BIN_SRC=$1; shift ;;
+                esac
+            fi
+            ;;
         --demo)
             printf 'WARNING: --demo is deprecated; mock plugin cards are no longer deployed.\n' >&2
             shift
@@ -181,7 +194,7 @@ for tool in ssh tar; do
     command -v "$tool" >/dev/null 2>&1 || die "required tool not found: $tool"
 done
 
-for file in VERSION .env package/uninstall.sh rc.d/sentinella bin/check_soc.sh lib/notify_signal.sh lib/plugin_notify.sh lib/notify.sh setup_variables.sh \
+for file in VERSION .env package/uninstall.sh rc.d/sentinella rc.d/sentinella-hap bin/check_soc.sh lib/notify_signal.sh lib/plugin_notify.sh lib/notify.sh setup_variables.sh \
             plugins.d/10_ccu_health.sh \
             plugins.d/15_weather.sh \
             plugins.d/20_renault_zoe.sh \
@@ -195,13 +208,31 @@ for file in VERSION .env package/uninstall.sh rc.d/sentinella bin/check_soc.sh l
             config/plugins/ccu_health.env.example \
             config/plugins/ccu_sensors.env.example \
             web/index.html web/style.css web/app.js \
+            web/homekit.html web/homekit.css web/homekit.js \
             web/favicon.svg web/favicon.ico \
             web/api/config.cgi web/api/settings.cgi \
             web/api/test_signal.cgi web/api/test_renault.cgi \
             web/api/action_zoe.cgi web/api/update_check.cgi \
-            web/api/plugins.cgi web/api/plugin_manager.cgi; do
+            web/api/plugins.cgi web/api/plugin_manager.cgi \
+            web/api/homekit.cgi; do
     [ -f "$ROOT/$file" ] || die "missing required file: $file"
 done
+
+if [ "$WITH_HAP" -eq 1 ]; then
+    if [ -z "$HAP_BIN_SRC" ]; then
+        for _cand in \
+            "$ROOT/hap-bridge/target/armv7-unknown-linux-musleabihf/release/sentinella-hap" \
+            "$ROOT/hap-bridge/target/aarch64-unknown-linux-musl/release/sentinella-hap" \
+            "$ROOT/hap-bridge/target/x86_64-unknown-linux-musl/release/sentinella-hap" \
+            "$ROOT/hap-bridge/target/release/sentinella-hap"; do
+            if [ -f "$_cand" ]; then
+                HAP_BIN_SRC=$_cand
+                break
+            fi
+        done
+    fi
+    [ -n "$HAP_BIN_SRC" ] && [ -f "$HAP_BIN_SRC" ] || die "--with-hap requires a valid sentinella-hap binary path"
+fi
 
 ENV_MODE=$(stat -c %a "$ROOT/.env" 2>/dev/null || true)
 if [ -n "$ENV_MODE" ] && [ "$ENV_MODE" != "600" ]; then
@@ -253,6 +284,10 @@ install -m 755 "$ROOT/lib/notify.sh"         "$STAGE/lib/notify.sh"
 install -m 700 "$ROOT/setup_variables.sh"    "$STAGE/setup_variables.sh"
 install -m 755 "$ROOT/package/uninstall.sh"  "$STAGE/uninstall.sh"
 install -m 755 "$ROOT/rc.d/sentinella"       "$STAGE/rc.d/sentinella"
+install -m 755 "$ROOT/rc.d/sentinella-hap"   "$STAGE/rc.d/sentinella-hap"
+if [ "$WITH_HAP" -eq 1 ]; then
+    install -m 755 "$HAP_BIN_SRC"            "$STAGE/bin/sentinella-hap"
+fi
 for _plugin_src in "$ROOT/plugins.d"/*.sh; do
     [ -f "$_plugin_src" ] || continue
     install -m 755 "$_plugin_src" "$STAGE/plugins.d/$(basename "$_plugin_src")"
@@ -266,6 +301,9 @@ install -m 600 "$ROOT/.env"                  "$STAGE/.env.new"
 install -m 644 "$ROOT/web/index.html"        "$STAGE/web/index.html"
 install -m 644 "$ROOT/web/style.css"         "$STAGE/web/style.css"
 install -m 644 "$ROOT/web/app.js"            "$STAGE/web/app.js"
+install -m 644 "$ROOT/web/homekit.html"      "$STAGE/web/homekit.html"
+install -m 644 "$ROOT/web/homekit.css"       "$STAGE/web/homekit.css"
+install -m 644 "$ROOT/web/homekit.js"        "$STAGE/web/homekit.js"
 install -m 644 "$ROOT/web/favicon.svg"       "$STAGE/web/favicon.svg"
 install -m 644 "$ROOT/web/favicon.ico"       "$STAGE/web/favicon.ico"
 install -m 755 "$ROOT/web/api/config.cgi"       "$STAGE/web/api/config.cgi"
@@ -276,6 +314,7 @@ install -m 755 "$ROOT/web/api/action_zoe.cgi"   "$STAGE/web/api/action_zoe.cgi"
 install -m 755 "$ROOT/web/api/update_check.cgi" "$STAGE/web/api/update_check.cgi"
 install -m 755 "$ROOT/web/api/plugin_manager.cgi" "$STAGE/web/api/plugin_manager.cgi"
 install -m 755 "$ROOT/web/api/plugins.cgi"      "$STAGE/web/api/plugins.cgi"
+install -m 755 "$ROOT/web/api/homekit.cgi"      "$STAGE/web/api/homekit.cgi"
 
 ssh_ccu() {
     ssh -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new \
@@ -348,14 +387,15 @@ ssh_ccu "$REMOTE" \
 set -e
 umask 077
 
-mkdir -p "$ADDON_DIR/state" "$ADDON_DIR/plugins.d" "$ADDON_DIR/config/plugins" \
+mkdir -p "$ADDON_DIR/state" "$ADDON_DIR/state/hap" "$ADDON_DIR/plugins.d" "$ADDON_DIR/config/plugins" \
          "$ADDON_DIR/state/plugins" "$ADDON_DIR/state/notifications"
 # The add-on root is never a web document root: only the isolated $WEB_DIR is
 # served. Credentials, state and helpers therefore stay root-only.
 chmod 700 "$ADDON_DIR" "$ADDON_DIR/bin" "$ADDON_DIR/lib" "$ADDON_DIR/state" \
-    "$ADDON_DIR/plugins.d" "$ADDON_DIR/config" "$ADDON_DIR/config/plugins" \
+    "$ADDON_DIR/state/hap" "$ADDON_DIR/plugins.d" "$ADDON_DIR/config" "$ADDON_DIR/config/plugins" \
     "$ADDON_DIR/state/plugins" "$ADDON_DIR/state/notifications"
-chmod 755 "$ADDON_DIR/bin/check_soc.sh" "$ADDON_DIR/lib/notify_signal.sh" "$ADDON_DIR/lib/plugin_notify.sh" "$ADDON_DIR/lib/notify.sh" "$ADDON_DIR/setup_variables.sh" "$ADDON_DIR/rc.d/sentinella"
+chmod 755 "$ADDON_DIR/bin/check_soc.sh" "$ADDON_DIR/lib/notify_signal.sh" "$ADDON_DIR/lib/plugin_notify.sh" "$ADDON_DIR/lib/notify.sh" "$ADDON_DIR/setup_variables.sh" "$ADDON_DIR/rc.d/sentinella" "$ADDON_DIR/rc.d/sentinella-hap"
+[ -f "$ADDON_DIR/bin/sentinella-hap" ] && chmod 755 "$ADDON_DIR/bin/sentinella-hap"
 
 # Plugins are independently executable. Glob so future plugins inherit 755
 # without another deploy.sh edit.
@@ -579,14 +619,14 @@ if [ "$SKIP_WEB" != "1" ]; then
     mkdir -p "$WEB_DIR/api"
     chown -R root:root "$WEB_DIR"
     chmod 755 "$WEB_DIR" "$WEB_DIR/api"
-    for file in index.html style.css app.js favicon.svg favicon.ico; do
+    for file in index.html style.css app.js homekit.html homekit.css homekit.js favicon.svg favicon.ico; do
         cp -f "$ADDON_DIR/web/$file" "$WEB_DIR/$file"
         chmod 644 "$WEB_DIR/$file"
     done
 
     # The CGI needs to find the add-on even though lighttpd serves it from a
     # different directory. The path is written once at deploy time.
-    for file in config.cgi settings.cgi test_signal.cgi test_renault.cgi action_zoe.cgi update_check.cgi plugin_manager.cgi plugins.cgi; do
+    for file in config.cgi settings.cgi test_signal.cgi test_renault.cgi action_zoe.cgi update_check.cgi plugin_manager.cgi plugins.cgi homekit.cgi; do
         cp -f "$ADDON_DIR/web/api/$file" "$WEB_DIR/api/$file"
         chmod 755 "$WEB_DIR/api/$file"
     done
@@ -601,11 +641,11 @@ if [ "$SKIP_WEB" != "1" ]; then
     # the dashboard, status.json and CGI endpoints without 404s.
     mkdir -p "$ADDON_DIR/api"
     chmod 755 "$ADDON_DIR/api"
-    for file in index.html style.css app.js favicon.svg favicon.ico; do
+    for file in index.html style.css app.js homekit.html homekit.css homekit.js favicon.svg favicon.ico; do
         cp -f "$ADDON_DIR/web/$file" "$ADDON_DIR/$file"
         chmod 644 "$ADDON_DIR/$file"
     done
-    for file in config.cgi settings.cgi test_signal.cgi test_renault.cgi action_zoe.cgi update_check.cgi plugin_manager.cgi plugins.cgi; do
+    for file in config.cgi settings.cgi test_signal.cgi test_renault.cgi action_zoe.cgi update_check.cgi plugin_manager.cgi plugins.cgi homekit.cgi; do
         cp -f "$ADDON_DIR/web/api/$file" "$ADDON_DIR/api/$file"
         chmod 755 "$ADDON_DIR/api/$file"
     done
@@ -699,6 +739,12 @@ if [ "$SKIP_CRON" != "1" ]; then
         chmod 755 "$RCD_DIR/sentinella"
         chown root:root "$RCD_DIR/sentinella"
         printf 'Installed boot script in %s/sentinella\n' "$RCD_DIR"
+        if [ -f "$ADDON_DIR/rc.d/sentinella-hap" ]; then
+            cp -f "$ADDON_DIR/rc.d/sentinella-hap" "$RCD_DIR/sentinella-hap"
+            chmod 755 "$RCD_DIR/sentinella-hap"
+            chown root:root "$RCD_DIR/sentinella-hap"
+            printf 'Installed HomeKit control script in %s/sentinella-hap\n' "$RCD_DIR"
+        fi
     fi
 fi
 

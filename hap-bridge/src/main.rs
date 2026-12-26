@@ -177,6 +177,11 @@ async fn main() {
         let bridge_name = cfg.name.clone();
         let pairings_count = storage.count_pairings().await.unwrap_or(0);
 
+        // Expose setup_id and chosen LAN IP to the patched HAP mDNS responder so
+        // Apple Home receives `sh=` (setup hash) and never resolves VPN/tun0 IPs.
+        std::env::set_var("SENTINELLA_HAP_SETUP_ID", &setup_id);
+        std::env::set_var("SENTINELLA_HAP_MDNS_IP", cfg.host.to_string());
+
         if args.print_setup {
             println!("setup_code={setup_code}");
             println!("setup_id={setup_id}");
