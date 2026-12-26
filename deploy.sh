@@ -298,7 +298,10 @@ if [ -x "$ADDON_DIR/uninstall.sh" ]; then
 fi
 
 # Fallback for installations that predate uninstall.sh.
-for _worker in check_soc.sh notify_signal.sh plugin_notify.sh \
+if [ -x /usr/local/etc/config/rc.d/sentinella-hap ]; then
+    /usr/local/etc/config/rc.d/sentinella-hap stop >/dev/null 2>&1 || true
+fi
+for _worker in sentinella-hap check_soc.sh notify_signal.sh plugin_notify.sh \
               10_ccu_health.sh 15_weather.sh 20_renault_zoe.sh \
               25_shelly_em.sh 30_forecast_solar.sh 35_tibber.sh \
               40_ccu_sensors.sh; do
@@ -312,7 +315,9 @@ for _cron in /usr/local/crontabs/root /etc/crontabs/root; do
 done
 killall -HUP crond 2>/dev/null || true
 rm -rf "$ADDON_DIR" "$WEB_DIR" /www/addons/sentinella /www/addons/sma_battery \
-    /usr/local/etc/config/rc.d/sentinella /etc/config/rc.d/sentinella 2>/dev/null || true
+    /usr/local/etc/config/rc.d/sentinella /etc/config/rc.d/sentinella \
+    /usr/local/etc/config/rc.d/sentinella-hap /etc/config/rc.d/sentinella-hap \
+    /tmp/sentinella-hap 2>/dev/null || true
 rm -f /usr/local/addons/sma_battery 2>/dev/null || true
 for _cfg in /usr/local/etc/config/addons.cfg /etc/config/addons.cfg; do
     [ -f "$_cfg" ] || continue

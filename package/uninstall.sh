@@ -123,10 +123,18 @@ esac
 
 info "uninstalling Sentinella from ${ROOT_PREFIX:-/}"
 
-# 1. Stop cron-driven and background workers. All patterns are specific to
+# 1. Stop optional HomeKit daemon gracefully before killing shell workers.
+for _hap_rcd in "$RCD_DIR/sentinella-hap" "$RCD_LEGACY_DIR/sentinella-hap"; do
+    if [ -x "$_hap_rcd" ] && [ -z "$ROOT_PREFIX" ]; then
+        "$_hap_rcd" stop >/dev/null 2>&1 || true
+    fi
+done
+
+# 2. Stop cron-driven and background workers. All patterns are specific to
 #    Sentinella, so unrelated CCU3 processes stay untouched.
-for _worker in check_soc.sh notify_signal.sh plugin_notify.sh \
-              10_ccu_health.sh 15_weather.sh 20_renault_zoe.sh 30_forecast_solar.sh; do
+for _worker in sentinella-hap check_soc.sh notify_signal.sh plugin_notify.sh \
+              10_ccu_health.sh 15_weather.sh 20_renault_zoe.sh 25_shelly_em.sh \
+              30_forecast_solar.sh 35_tibber.sh 40_ccu_sensors.sh; do
     kill_worker "$_worker"
 done
 
@@ -147,10 +155,13 @@ if [ "$CRON_CHANGED" -eq 1 ] && [ -z "$ROOT_PREFIX" ]; then
 fi
 
 # 3. Remove rc.d / init scripts.
-for _rcd in "$RCD_DIR/sentinella" "$RCD_DIR/sma_battery" \
-            "$RCD_LEGACY_DIR/sentinella" "$RCD_LEGACY_DIR/sma_battery"; do
+for _rcd in "$RCD_DIR/sentinella" "$RCD_DIR/sentinella-hap" "$RCD_DIR/sma_battery" \
+            "$RCD_LEGACY_DIR/sentinella" "$RCD_LEGACY_DIR/sentinella-hap" "$RCD_LEGACY_DIR/sma_battery"; do
     remove_path "$_rcd"
 done
+
+# 4. Remove volatile HomeKit runtime directory in tmpfs.
+remove_path "${ROOT_PREFIX}/tmp/sentinella-hap"
 
 # 4. Remove WebUI links and the served dashboard.
 remove_path "$WWW_DIR/sentinella"

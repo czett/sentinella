@@ -168,60 +168,13 @@ fi
 exit 0
 EOF
 
-# 2. Generate CCU3 rc.d startup/control script
-cat > "$PKG_DIR/rc.d/sentinella" <<'EOF'
-#!/bin/sh
-# =============================================================================
-#  Sentinella - HomeMatic CCU3 rc.d lifecycle script
-# =============================================================================
-ADDON_DIR=/usr/local/addons/sentinella
-WEB_DIR=/usr/local/etc/config/addons/www/sentinella
-VERSION_FILE=$ADDON_DIR/VERSION
-
-get_version() {
-    if [ -r "$VERSION_FILE" ]; then
-        sed -n '1p' "$VERSION_FILE" 2>/dev/null | tr -d '[:space:]'
-    else
-        printf '1.1.0\n'
-    fi
-}
-
-case "${1:-}" in
-    ""|start)
-        if [ -x "$ADDON_DIR/bin/check_soc.sh" ]; then
-            "$ADDON_DIR/bin/check_soc.sh" >/dev/null 2>&1 &
-        fi
-        ;;
-    stop)
-        ;;
-    restart)
-        "$0" stop
-        "$0" start
-        ;;
-    info)
-        _ver=$(get_version)
-        printf 'Info: <b>Sentinella</b><br>Leichtgewichtiges Dashboard und Benachrichtigungssystem f&uuml;r PV-Speicher (SMA), E-Mobilit&auml;t (Renault E-Tech), Systemgesundheit und Wetter.<br>\n'
-        printf 'Name: Sentinella\n'
-        printf 'Version: %s\n' "$_ver"
-        printf 'Operations: uninstall\n'
-        printf 'Config-Url: /addons/sentinella/\n'
-        printf 'Update: /addons/sentinella/api/update_check.cgi\n'
-        ;;
-    uninstall)
-        if [ -x "$ADDON_DIR/uninstall.sh" ]; then
-            "$ADDON_DIR/uninstall.sh"
-        else
-            rm -rf "$ADDON_DIR" "$WEB_DIR" /www/addons/sentinella \
-                /usr/local/etc/config/rc.d/sentinella 2>/dev/null || true
-        fi
-        ;;
-    *)
-        printf 'Usage: %s {start|stop|restart|info|uninstall}\n' "$0" >&2
-        exit 1
-        ;;
-esac
-exit 0
-EOF
+# 2. Copy CCU3 rc.d startup/control script from the single source of truth
+if [ -f "$ROOT_DIR/rc.d/sentinella" ]; then
+    cp -f "$ROOT_DIR/rc.d/sentinella" "$PKG_DIR/rc.d/sentinella"
+else
+    printf 'ERROR: Missing %s/rc.d/sentinella\n' "$ROOT_DIR" >&2
+    exit 1
+fi
 
 # 3. Copy add-on scripts, plugins, config templates, and web assets
 cp -f "$ROOT_DIR/bin/check_soc.sh" "$PKG_DIR/bin/check_soc.sh"
