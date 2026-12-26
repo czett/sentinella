@@ -197,6 +197,9 @@
             pluginNameForecastSolar: "PV Forecast (Experimental)",
             pluginNameRenault: "Renault E-Tech",
             pluginNameCcuSensors: "CCU3 Sensors",
+            pluginNameHomekit: "HomeKit Bridge (HAP)",
+            homekitNote: "Optional static Rust Apple HomeKit bridge for selected CCU3 channels.",
+            homekitConfigure: "Configure →",
             ccuSensorsNote: "Reads BidCos-RF and HmIP-RF contact/tilt sensors locally via ReGaHSS (zero RF Duty Cycle).",
             ccuSensorChannels: "Sensor Channels",
             ccuSensorTitle: "Card Title (optional)",
@@ -424,6 +427,9 @@
             pluginNameForecastSolar: "PV-Prognose (Experimentell)",
             pluginNameRenault: "Renault E-Tech",
             pluginNameCcuSensors: "CCU3 Sensoren",
+            pluginNameHomekit: "HomeKit Bridge (HAP)",
+            homekitNote: "Optionale statische Rust-Bridge für Apple HomeKit und ausgewählte CCU3-Kanäle.",
+            homekitConfigure: "Konfigurieren →",
             ccuSensorsNote: "Liest lokale BidCos-RF und HmIP-RF Tür-/Fensterkontakte direkt über ReGaHSS (ohne Funk-Duty-Cycle).",
             ccuSensorChannels: "Sensorkanäle",
             ccuSensorTitle: "Kartentitel (optional)",
@@ -2173,7 +2179,15 @@
             );
         }
 
-        card.innerHTML = headerHtml + bodyHtml;
+        var homekitActionHtml = (plugin && plugin.id === "homekit") ? (
+            '<div class="plugin-action-bar">' +
+                '<a class="plugin-action-btn" href="./homekit.html" data-i18n="homekitConfigure">' +
+                    escapeHtml(t("homekitConfigure")) +
+                '</a>' +
+            '</div>'
+        ) : "";
+
+        card.innerHTML = headerHtml + bodyHtml + homekitActionHtml;
         return card;
     }
 
@@ -2406,12 +2420,13 @@
     function isPluginDefaultEnabled(id) {
         return id !== "30_forecast_solar" && id !== "forecast_solar" &&
             id !== "20_renault_zoe" && id !== "renault_zoe" &&
-            id !== "40_ccu_sensors" && id !== "ccu_sensors";
+            id !== "40_ccu_sensors" && id !== "ccu_sensors" &&
+            id !== "homekit";
     }
 
     function filterEnabledPlugins(plugins, states) {
         var st = states || {};
-        var disabled = { forecast_solar: true, renault_zoe: true, ccu_sensors: true };
+        var disabled = { forecast_solar: true, renault_zoe: true, ccu_sensors: true, homekit: true };
         Object.keys(st).forEach(function (key) {
             var cardId = String(key).replace(/^[0-9]+_/, "");
             if (st[key] === false) {

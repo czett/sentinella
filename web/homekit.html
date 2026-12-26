@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy"
+          content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="color-scheme" content="light">
+    <meta name="theme-color" content="#f8f8f9">
+    <meta name="description" content="Sentinella — HomeKit Bridge configuration for the HomeMatic CCU3.">
+    <title>SENTINELLA · HomeKit Bridge</title>
+    <script>
+        (function () {
+            var theme = "light";
+            try {
+                if (window.localStorage.getItem("sentinella_theme") === "dark") {
+                    theme = "dark";
+                }
+            } catch (error) {
+                theme = "light";
+            }
+            document.documentElement.setAttribute("data-theme", theme);
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) {
+                meta.setAttribute("content", theme === "dark" ? "#09090b" : "#f8f8f9");
+            }
+            var scheme = document.querySelector('meta[name="color-scheme"]');
+            if (scheme) {
+                scheme.setAttribute("content", theme);
+            }
+            try {
+                if (window.localStorage.getItem("sentinella_animations") === "off") {
+                    document.documentElement.classList.add("disable-animations");
+                }
+            } catch (error) {}
+        })();
+    </script>
+    <link rel="stylesheet" href="./style.css?v=1.2.1">
+    <link rel="stylesheet" href="./homekit.css?v=1.0.0">
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+    <link rel="icon" href="./favicon.ico" sizes="32x32">
+</head>
+<body class="homekit-page" data-state="loading">
+<a class="skip-link" href="#main" data-i18n="skipToContent">Skip to content</a>
+
+<div class="app">
+    <header class="bar">
+        <div class="hk-brand-group">
+            <a class="hk-back-link" href="./index.html" data-i18n="backDashboard">&larr; Dashboard</a>
+            <div class="brand">
+                <span class="brand-mark" aria-hidden="true"></span>
+                <div class="brand-titles">
+                    <span class="brand-name">SENTINELLA</span>
+                    <span class="brand-sub" data-i18n="pageSub">HomeKit Bridge</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="bar-right">
+            <div class="lang-toggle" id="lang-toggle" role="group"
+                 aria-label="Language" data-i18n-aria="languageLabel">
+                <button class="lang-option" type="button" data-lang="en"
+                        aria-pressed="true">EN</button>
+                <button class="lang-option" type="button" data-lang="de"
+                        aria-pressed="false">DE</button>
+            </div>
+            <div class="theme-toggle" id="theme-toggle" role="group"
+                 aria-label="Color theme" data-i18n-aria="themeLabel">
+                <button class="theme-option" type="button" data-theme-value="light"
+                        aria-pressed="true" aria-label="Light theme" title="Light theme"
+                        data-i18n-aria="lightTheme" data-i18n-title="lightTheme">
+                    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                        <circle cx="8" cy="8" r="3.25"></circle>
+                        <path d="M8 1v2M8 13v2M1 8h2M13 8h2M3.05 3.05l1.42 1.42M11.53 11.53l1.42 1.42M12.95 3.05l-1.42 1.42M4.47 11.53l-1.42 1.42"></path>
+                    </svg>
+                </button>
+                <button class="theme-option" type="button" data-theme-value="dark"
+                        aria-pressed="false" aria-label="Dark theme" title="Dark theme"
+                        data-i18n-aria="darkTheme" data-i18n-title="darkTheme">
+                    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                        <path d="M13.25 9.4A5.5 5.5 0 0 1 6.6 2.75a5.75 5.75 0 1 0 6.65 6.65Z"></path>
+                    </svg>
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <main id="main" class="main" tabindex="-1">
+        <div class="main-content">
+            <div class="notice" id="hk-notice" role="status" hidden>
+                <div class="notice-mark" aria-hidden="true"></div>
+                <div class="notice-copy">
+                    <strong id="hk-notice-title"></strong>
+                    <p id="hk-notice-text"></p>
+                </div>
+                <button class="button button-ink" id="hk-notice-retry" type="button" hidden data-i18n="retry">Retry</button>
+            </div>
+
+            <div class="hk-banner" id="hk-feedback" role="status" aria-live="polite" hidden>
+                <span id="hk-feedback-text"></span>
+                <button class="hk-banner-dismiss" id="hk-feedback-close" type="button" aria-label="Dismiss">&times;</button>
+            </div>
+
+            <!-- 01 Pairing & Status -->
+            <section class="hk-top-grid" aria-labelledby="hk-status-title">
+                <div class="poster-blue hk-status-card" id="hk-status-card" data-bridge-state="STOPPED">
+                    <div class="poster-meta">
+                        <span class="poster-index">01</span>
+                        <h1 class="poster-eyebrow" id="hk-status-title" data-i18n="sec01Title">Pairing &amp; Status</h1>
+                        <span class="state-tag" id="hk-state-badge" data-bridge-state="STOPPED">&mdash;</span>
+                    </div>
+
+                    <div class="hk-hero-figure">
+                        <span class="hk-exported-num" id="hk-exported">0</span>
+                        <span class="hk-exported-cap" id="hk-exported-cap">/ 149</span>
+                        <span class="hk-exported-label" data-i18n="exportedLabel">Exported accessories</span>
+                    </div>
+
+                    <div class="hk-meta-strip">
+                        <div class="hk-meta-item">
+                            <span class="hk-meta-label" data-i18n="configNumber">Config (c#)</span>
+                            <span class="hk-meta-val" id="hk-config-num">&mdash;</span>
+                        </div>
+                        <div class="hk-meta-item">
+                            <span class="hk-meta-label" data-i18n="bridgePort">Port</span>
+                            <span class="hk-meta-val" id="hk-port">&mdash;</span>
+                        </div>
+                        <div class="hk-meta-item">
+                            <span class="hk-meta-label" data-i18n="bridgeName">Bridge</span>
+                            <span class="hk-meta-val" id="hk-bridge-name">&mdash;</span>
+                        </div>
+                        <div class="hk-meta-item">
+                            <span class="hk-meta-label" data-i18n="pairingsCount">Pairings</span>
+                            <span class="hk-meta-val" id="hk-pairings">&mdash;</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="hk-pairing-panel" id="hk-pairing-panel" data-paired="false">
+                    <div class="hk-pairing-head">
+                        <div class="hk-pairing-title-row">
+                            <span class="panel-eyebrow" data-i18n="pairingCodeTitle">Apple Home Setup</span>
+                        </div>
+                        <span class="hk-paired-pill" id="hk-paired-pill" hidden data-i18n="alreadyPaired">Already paired</span>
+                    </div>
+
+                    <p class="hk-paired-note" id="hk-paired-note" hidden data-i18n="pairedNote">
+                        This bridge is already paired with Apple Home. Resetting pairing clears all controllers and generates a new setup code.
+                    </p>
+
+                    <button class="hk-pairing-toggle" id="hk-pairing-toggle" type="button"
+                            aria-expanded="true" aria-controls="hk-pairing-body" hidden>
+                        <span id="hk-pairing-toggle-label" data-i18n="showSetupCode">Show setup code &amp; QR</span>
+                        <span id="hk-pairing-toggle-mark" aria-hidden="true">+</span>
+                    </button>
+
+                    <div class="hk-pairing-body" id="hk-pairing-body">
+                        <div class="hk-qr-frame" id="hk-qr-container" role="img" aria-label="HomeKit pairing QR code">
+                            <span class="hk-qr-empty" data-i18n="noQr">No QR code</span>
+                        </div>
+
+                        <div class="hk-setup-copy">
+                            <span class="hk-setup-label" data-i18n="setupCodeLabel">Setup Code</span>
+                            <div class="hk-setup-code" id="hk-setup-code">&mdash;</div>
+                            <p class="hk-setup-hint" data-i18n="setupHint">
+                                Open the Apple Home app, tap Add Accessory, and scan this code or enter the 8-digit PIN.
+                            </p>
+                            <div class="hk-setup-meta" id="hk-setup-meta"></div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 02 Controls -->
+            <section class="hk-section hk-section--white" aria-labelledby="hk-controls-title">
+                <div class="section-head">
+                    <div class="section-head-left">
+                        <span class="panel-index">02</span>
+                        <div>
+                            <h2 id="hk-controls-title" data-i18n="sec02Title">Controls</h2>
+                            <p data-i18n="sec02Desc">Manage the sentinella-hap bridge service and pairing state.</p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="hk-controls-bar">
+                    <div class="hk-controls-group">
+                        <button class="button button-outline" id="hk-btn-reload" type="button" data-i18n="btnReload">Reload (SIGHUP)</button>
+                        <button class="button button-primary" id="hk-btn-toggle-run" type="button" data-i18n="btnStart">Start</button>
+                    </div>
+                    <div class="hk-controls-group">
+                        <button class="button button-danger" id="hk-btn-reset" type="button" data-i18n="btnResetPairing">Reset Pairing</button>
+                    </div>
+                </div>
+
+                <div class="hk-confirm-box" id="hk-reset-confirm" role="alertdialog" aria-labelledby="hk-confirm-title" hidden>
+                    <div class="hk-confirm-copy">
+                        <strong id="hk-confirm-title" data-i18n="confirmResetTitle">Reset HomeKit Pairing?</strong>
+                        <p data-i18n="confirmResetDesc">All paired Apple Home controllers will be removed and a new setup code will be generated. You must re-pair the bridge in Apple Home.</p>
+                    </div>
+                    <div class="hk-confirm-actions">
+                        <button class="button button-outline" id="hk-confirm-cancel" type="button" data-i18n="btnCancel">Cancel</button>
+                        <button class="button button-danger-solid" id="hk-confirm-yes" type="button" data-i18n="btnConfirmReset">Yes, reset pairing</button>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 03 Channels & Mapping -->
+            <section class="hk-section" aria-labelledby="hk-channels-title">
+                <div class="section-head">
+                    <div class="section-head-left">
+                        <span class="panel-index">03</span>
+                        <div>
+                            <h2 id="hk-channels-title" data-i18n="sec03Title">Channels &amp; Mapping</h2>
+                            <p data-i18n="sec03Desc">Select which CCU3 channels to expose to Apple Home and choose their accessory type.</p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="hk-toolbar">
+                    <div class="hk-toolbar-top">
+                        <div class="hk-search-wrap">
+                            <input class="input hk-search" id="hk-search" type="search" autocomplete="off" spellcheck="false"
+                                   placeholder="Search name, address, HSS type..."
+                                   aria-label="Search channels"
+                                   data-i18n-placeholder="searchPlaceholder"
+                                   data-i18n-aria="searchAria">
+                        </div>
+                        <div class="hk-toolbar-actions">
+                            <span class="hk-dirty-badge" id="hk-dirty-badge" hidden data-i18n="unsavedChanges">Unsaved</span>
+                            <span class="hk-counter" id="hk-selected-counter">0 / 149</span>
+                            <button class="button button-outline" id="hk-btn-refresh" type="button" data-i18n="btnRefresh">Refresh</button>
+                            <button class="button button-primary" id="hk-btn-save" type="button" data-i18n="btnSaveReload">Save &amp; Reload</button>
+                        </div>
+                    </div>
+                    <div class="hk-filters" id="hk-filters" role="group" aria-label="Filter channels" data-i18n-aria="filterAria"></div>
+                </div>
+
+                <p class="hk-duty-note" data-i18n="dutyCycleNote">
+                    Contacts (including garage doors such as Tor Garage) are read-only and use zero RF duty cycle. Writable types (Cover, Light, Outlet) send commands via CCU3 and consume RF duty cycle.
+                </p>
+
+                <p class="hk-limit-warning" id="hk-limit-warning" hidden data-i18n="limitReached">
+                    Maximum of 149 HomeKit accessories reached (HAP bridge limit). Deselect a channel before adding another.
+                </p>
+
+                <div class="hk-table-wrap">
+                    <table class="hk-table" aria-label="CCU3 channels" data-i18n-aria="tableAria">
+                        <thead>
+                            <tr>
+                                <th class="hk-col-check">
+                                    <span class="skip-link" data-i18n="colSelect">Select</span>
+                                </th>
+                                <th data-i18n="colChannel">Channel</th>
+                                <th data-i18n="colType">HSS Type</th>
+                                <th data-i18n="colKind">HomeKit Type</th>
+                                <th data-i18n="colDim">Dimmable</th>
+                            </tr>
+                        </thead>
+                        <tbody id="hk-channels-body">
+                            <tr class="hk-empty-row">
+                                <td colspan="5" data-i18n="loadingDevices">Loading channels...</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <footer class="footer">
+                <span>SENTINELLA &middot; CCU3</span>
+                <div class="footer-right">
+                    <a class="footer-github" href="https://github.com/czett/sentinella"
+                       target="_blank" rel="noopener noreferrer"
+                       title="GitHub: czett/sentinella" aria-label="GitHub: czett/sentinella">
+                        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+                            <path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"></path>
+                        </svg>
+                        <span>czett/sentinella</span>
+                    </a>
+                </div>
+            </footer>
+        </div>
+    </main>
+</div>
+
+<noscript>
+    <div class="noscript">This page requires JavaScript to configure the HomeKit Bridge.</div>
+</noscript>
+
+<script src="./homekit.js?v=1.0.0" defer></script>
+</body>
+</html>

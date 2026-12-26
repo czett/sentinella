@@ -321,22 +321,30 @@ curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8181/tclrega.exe
 | Keine Signal-Nachricht | `lib/notify_signal.sh --test` ausführen; `SIGNAL_PHONE` und `SIGNAL_APIKEY` prüfen. |
 | Plugin-Karte fehlt | Schalter in `config/plugins.env` prüfen, Plugin direkt ausführen und dessen Exit-Code sowie `state/plugins/` kontrollieren. |
 
+## Optionale HomeKit-Bridge (HAP)
+
+Sentinella bietet eine optionale, eigenständige Rust-Bridge (`musl`) für Apple HomeKit unter `hap-bridge/`. Sie ist standardmäßig deaktiviert (`0 MB` RAM, `0%` CPU; `~1,5 MB` RSS aktiv auf einer CCU3) und wird separat ausgeliefert, damit der Kern unter `400 KB` bleibt. Deployment per `./deploy.sh -H <ccu-ip> --with-hap <pfad-zu-sentinella-hap>` oder Paketierung per `./tools/build_addon.sh --with-hap <pfad>`. Ist die Bridge aktiv, führt der Button **Konfigurieren →** direkt auf der `HOMEKIT BRIDGE`-Kachel zur Konfigurationsseite. Details zu Architektur, Gerätetypen, Pairing, Flash-Schutz und Cross-Compilation stehen in [docs/HOMEKIT.md](docs/HOMEKIT.md).
+
 ## Tests und Entwicklung
 
 ```sh
-sh -n bin/check_soc.sh lib/notify_signal.sh setup_variables.sh rc.d/sentinella \
+sh -n bin/check_soc.sh lib/notify_signal.sh setup_variables.sh \
+      rc.d/sentinella rc.d/sentinella-hap \
       plugins.d/10_ccu_health.sh plugins.d/15_weather.sh \
       plugins.d/20_renault_zoe.sh plugins.d/25_shelly_em.sh \
       plugins.d/30_forecast_solar.sh plugins.d/35_tibber.sh \
       plugins.d/40_ccu_sensors.sh \
       web/api/config.cgi web/api/plugin_manager.cgi web/api/plugins.cgi \
-      web/api/action_zoe.cgi web/api/update_check.cgi \
+      web/api/homekit.cgi web/api/action_zoe.cgi web/api/update_check.cgi \
       tools/benchmark_footprint.sh tools/build_addon.sh
 node --check web/app.js
+node --check web/homekit.js
 ./tools/benchmark_footprint.sh
-# CCU3-Release-Archiv (dist/sentinella-<version>.tar.gz)
+# CCU3-Release-Archiv (dist/sentinella-<version>.tar.gz; optional mit --with-hap)
 ./tools/build_addon.sh
 python3 tests/integration.py
+# Optionale HomeKit-Bridge (Rust)
+(cd hap-bridge && cargo test && cargo clippy --all-targets -- -D warnings)
 ```
 
 Optionaler Speedwire-Multicast-Sniffer für den Arbeitsplatz (`239.12.255.254:9524`):

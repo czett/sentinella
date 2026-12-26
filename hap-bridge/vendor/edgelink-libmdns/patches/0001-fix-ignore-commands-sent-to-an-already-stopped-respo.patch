@@ -1,0 +1,35 @@
+From d7f02084b4428caab46ddc5ea2eb73241356432f Mon Sep 17 00:00:00 2001
+From: EdgeLinkd <edgelinkd@example.invalid>
+Date: Fri, 11 Dec 2026 18:56:26 +0100
+Subject: [PATCH] fix: ignore commands sent to an already stopped responder
+
+Dropping a Service or the Shutdown handle sends a goodbye/shutdown
+command to the responder task. During teardown that task can already
+be gone, and the previous expect() turned a harmless race into a
+process abort ('panic in a destructor during cleanup'). Ignore the
+send error instead.
+---
+ src/lib.rs | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/src/lib.rs b/src/lib.rs
+index cc0098d..80876ee 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -202,8 +202,12 @@ impl Drop for Shutdown {
+ struct CommandSender(Vec<mpsc::UnboundedSender<Command>>);
+ impl CommandSender {
+     fn send(&mut self, cmd: Command) {
++        // EdgeLinkd patch: the responder task may already be gone while a `Service` or the
++        // `Shutdown` handle is still being dropped (server shutdown / redeploy). Sending a
++        // goodbye command into a closed channel is not an error worth aborting the process
++        // over, so the failure is ignored instead of `.expect("responder died")`.
+         for tx in self.0.iter_mut() {
+-            tx.send(cmd.clone()).expect("responder died");
++            let _ = tx.send(cmd.clone());
+         }
+     }
+ 
+-- 
+2.53.0
+

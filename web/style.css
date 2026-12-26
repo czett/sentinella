@@ -1568,6 +1568,7 @@ html[data-theme="dark"] .plugin-card:hover {
     font-weight: 800;
     letter-spacing: 0.08em;
     text-transform: uppercase;
+    text-decoration: none;
     cursor: pointer;
     transition: background 150ms var(--ease), color 150ms var(--ease), opacity 150ms var(--ease);
 }

@@ -47,7 +47,54 @@ extract_version() {
 
 VERSION=$(extract_version)
 DIST_DIR=${SENTINELLA_DIST_DIR:-$ROOT_DIR/dist}
-OUT_TAR="$DIST_DIR/sentinella-$VERSION.tar.gz"
+WITH_HAP=0
+HAP_BIN_SRC=${SENTINELLA_HAP_BIN_SRC:-}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --with-hap)
+            WITH_HAP=1
+            shift
+            if [ "$#" -gt 0 ]; then
+                case "$1" in
+                    -*) ;;
+                    *) HAP_BIN_SRC=$1; shift ;;
+                esac
+            fi
+            ;;
+        --help|-h)
+            printf 'Usage: %s [--with-hap [path-to-sentinella-hap]]\n' "$0"
+            exit 0
+            ;;
+        *)
+            printf 'ERROR: Unknown option: %s\n' "$1" >&2
+            exit 1
+            ;;
+    esac
+done
+
+if [ "$WITH_HAP" -eq 1 ]; then
+    if [ -z "$HAP_BIN_SRC" ]; then
+        for _cand in \
+            "$ROOT_DIR/hap-bridge/target/armv7-unknown-linux-musleabihf/release/sentinella-hap" \
+            "$ROOT_DIR/hap-bridge/target/aarch64-unknown-linux-musl/release/sentinella-hap" \
+            "$ROOT_DIR/hap-bridge/target/x86_64-unknown-linux-musl/release/sentinella-hap" \
+            "$ROOT_DIR/hap-bridge/target/release/sentinella-hap"
+        do
+            if [ -f "$_cand" ]; then
+                HAP_BIN_SRC=$_cand
+                break
+            fi
+        done
+    fi
+    if [ -z "$HAP_BIN_SRC" ] || [ ! -f "$HAP_BIN_SRC" ]; then
+        printf 'ERROR: --with-hap requested, but sentinella-hap binary not found.\n' >&2
+        exit 1
+    fi
+    OUT_TAR="$DIST_DIR/sentinella-$VERSION-with-hap.tar.gz"
+else
+    OUT_TAR="$DIST_DIR/sentinella-$VERSION.tar.gz"
+fi
 
 STAGE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/sentinella-build.XXXXXX" 2>/dev/null)
 if [ -z "$STAGE_DIR" ] || [ ! -d "$STAGE_DIR" ]; then
@@ -127,7 +174,7 @@ if [ ! -f "$ADDON_DIR/.env" ]; then
 fi
 chmod 600 "$ADDON_DIR/.env" 2>/dev/null || true
 
-for _w in index.html style.css app.js favicon.svg favicon.ico status.example.json; do
+for _w in index.html style.css app.js homekit.html homekit.css homekit.js favicon.svg favicon.ico status.example.json; do
     [ -f "$SRC_DIR/web/$_w" ] || continue
     cp -f "$SRC_DIR/web/$_w" "$ADDON_DIR/web/$_w"
     cp -f "$SRC_DIR/web/$_w" "$WEB_DIR/$_w"
@@ -142,12 +189,21 @@ for _cgi in "$SRC_DIR/web/api"/*.cgi; do
     chmod 755 "$ADDON_DIR/web/api/$_base" "$WEB_DIR/api/$_base"
 done
 
+if [ -f "$SRC_DIR/bin/sentinella-hap" ]; then
+    cp -f "$SRC_DIR/bin/sentinella-hap" "$ADDON_DIR/bin/sentinella-hap"
+    chmod 755 "$ADDON_DIR/bin/sentinella-hap"
+fi
+
 printf '%s\n' "$ADDON_DIR" > "$WEB_DIR/api/addon_dir"
 chmod 644 "$WEB_DIR/api/addon_dir"
 
 if [ -f "$SRC_DIR/rc.d/sentinella" ]; then
     cp -f "$SRC_DIR/rc.d/sentinella" "$RCD_DIR/sentinella"
     chmod 755 "$RCD_DIR/sentinella"
+fi
+if [ -f "$SRC_DIR/rc.d/sentinella-hap" ]; then
+    cp -f "$SRC_DIR/rc.d/sentinella-hap" "$RCD_DIR/sentinella-hap"
+    chmod 755 "$RCD_DIR/sentinella-hap"
 fi
 
 if [ -f "$SRC_DIR/uninstall.sh" ]; then
@@ -168,63 +224,22 @@ fi
 exit 0
 EOF
 
-# 2. Generate CCU3 rc.d startup/control script
-cat > "$PKG_DIR/rc.d/sentinella" <<'EOF'
-#!/bin/sh
-# =============================================================================
-#  Sentinella - HomeMatic CCU3 rc.d lifecycle script
-# =============================================================================
-ADDON_DIR=/usr/local/addons/sentinella
-WEB_DIR=/usr/local/etc/config/addons/www/sentinella
-VERSION_FILE=$ADDON_DIR/VERSION
-
-get_version() {
-    if [ -r "$VERSION_FILE" ]; then
-        sed -n '1p' "$VERSION_FILE" 2>/dev/null | tr -d '[:space:]'
-    else
-        printf '1.1.0\n'
-    fi
-}
-
-case "${1:-}" in
-    ""|start)
-        if [ -x "$ADDON_DIR/bin/check_soc.sh" ]; then
-            "$ADDON_DIR/bin/check_soc.sh" >/dev/null 2>&1 &
-        fi
-        ;;
-    stop)
-        ;;
-    restart)
-        "$0" stop
-        "$0" start
-        ;;
-    info)
-        _ver=$(get_version)
-        printf 'Info: <b>Sentinella</b><br>Leichtgewichtiges Dashboard und Benachrichtigungssystem f&uuml;r PV-Speicher (SMA), E-Mobilit&auml;t (Renault E-Tech), Systemgesundheit und Wetter.<br>\n'
-        printf 'Name: Sentinella\n'
-        printf 'Version: %s\n' "$_ver"
-        printf 'Operations: uninstall\n'
-        printf 'Config-Url: /addons/sentinella/\n'
-        printf 'Update: /addons/sentinella/api/update_check.cgi\n'
-        ;;
-    uninstall)
-        if [ -x "$ADDON_DIR/uninstall.sh" ]; then
-            "$ADDON_DIR/uninstall.sh"
-        else
-            rm -rf "$ADDON_DIR" "$WEB_DIR" /www/addons/sentinella \
-                /usr/local/etc/config/rc.d/sentinella 2>/dev/null || true
-        fi
-        ;;
-    *)
-        printf 'Usage: %s {start|stop|restart|info|uninstall}\n' "$0" >&2
-        exit 1
-        ;;
-esac
-exit 0
-EOF
+# 2. Copy CCU3 rc.d startup/control scripts from the single source of truth
+if [ -f "$ROOT_DIR/rc.d/sentinella" ]; then
+    cp -f "$ROOT_DIR/rc.d/sentinella" "$PKG_DIR/rc.d/sentinella"
+else
+    printf 'ERROR: Missing %s/rc.d/sentinella\n' "$ROOT_DIR" >&2
+    exit 1
+fi
+if [ -f "$ROOT_DIR/rc.d/sentinella-hap" ]; then
+    cp -f "$ROOT_DIR/rc.d/sentinella-hap" "$PKG_DIR/rc.d/sentinella-hap"
+fi
 
 # 3. Copy add-on scripts, plugins, config templates, and web assets
 cp -f "$ROOT_DIR/bin/check_soc.sh" "$PKG_DIR/bin/check_soc.sh"
+if [ "$WITH_HAP" -eq 1 ]; then
+    cp -f "$HAP_BIN_SRC" "$PKG_DIR/bin/sentinella-hap"
+fi
 for _lib in "$ROOT_DIR/lib"/*.sh; do
     [ -f "$_lib" ] || continue
     cp -f "$_lib" "$PKG_DIR/lib/$(basename "$_lib")"
@@ -245,7 +260,7 @@ for _cfg in "$ROOT_DIR/config/plugins"/*.example; do
     cp -f "$_cfg" "$PKG_DIR/config/plugins/$(basename "$_cfg")"
 done
 
-for _web in index.html style.css app.js favicon.svg favicon.ico status.example.json; do
+for _web in index.html style.css app.js homekit.html homekit.css homekit.js favicon.svg favicon.ico status.example.json; do
     [ -f "$ROOT_DIR/web/$_web" ] || continue
     cp -f "$ROOT_DIR/web/$_web" "$PKG_DIR/web/$_web"
 done
@@ -271,6 +286,8 @@ chmod 755 \
     "$PKG_DIR/setup_variables.sh" \
     "$PKG_DIR/plugins.d"/*.sh \
     "$PKG_DIR/web/api"/*.cgi
+[ -f "$PKG_DIR/rc.d/sentinella-hap" ] && chmod 755 "$PKG_DIR/rc.d/sentinella-hap"
+[ -f "$PKG_DIR/bin/sentinella-hap" ] && chmod 755 "$PKG_DIR/bin/sentinella-hap"
 
 # Normalize mtimes for deterministic archive output
 find "$PKG_DIR" -exec touch -t 202611080000.00 {} + 2>/dev/null || true

@@ -21,6 +21,7 @@ state/*
 state/plugins/*.json
 state/plugins/.renault_session
 !state/plugins/.gitkeep
+state/hap/
 .lock/
 *.pid
 *.state
@@ -35,6 +36,7 @@ history.csv
 dist/
 build/
 out/
+hap-bridge/target/
 *.ipk
 *.tar.gz
 *.zip

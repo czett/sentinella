@@ -339,25 +339,34 @@ Save it as `plugins.d/40_example.sh`, run `chmod 755 plugins.d/40_example.sh`, e
 
 ```sh
 # Syntax checks
-sh -n bin/check_soc.sh lib/notify_signal.sh setup_variables.sh rc.d/sentinella \
+sh -n bin/check_soc.sh lib/notify_signal.sh setup_variables.sh \
+      rc.d/sentinella rc.d/sentinella-hap \
       plugins.d/10_ccu_health.sh plugins.d/15_weather.sh \
       plugins.d/20_renault_zoe.sh plugins.d/25_shelly_em.sh \
       plugins.d/30_forecast_solar.sh plugins.d/35_tibber.sh \
       plugins.d/40_ccu_sensors.sh \
       web/api/config.cgi web/api/plugin_manager.cgi web/api/plugins.cgi \
-      web/api/action_zoe.cgi web/api/update_check.cgi \
+      web/api/homekit.cgi web/api/action_zoe.cgi web/api/update_check.cgi \
       tools/benchmark_footprint.sh tools/build_addon.sh
 node --check web/app.js
+node --check web/homekit.js
 
 # Footprint and latency budgets
 ./tools/benchmark_footprint.sh
 
-# CCU3 release archive (dist/sentinella-<version>.tar.gz)
+# CCU3 release archive (dist/sentinella-<version>.tar.gz; add --with-hap to bundle sentinella-hap)
 ./tools/build_addon.sh
 
-# Integration and security suite (SEN-01..SEN-11, plugins, packaging)
+# Integration and security suite (SEN-01..SEN-11, plugins, HomeKit CGI, packaging)
 python3 tests/integration.py
+
+# Optional HomeKit bridge (Rust)
+(cd hap-bridge && cargo test && cargo clippy --all-targets -- -D warnings)
 ```
+
+## Optional HomeKit Bridge (HAP)
+
+Sentinella includes an optional, decoupled Rust (`musl`) Apple HomeKit bridge under `hap-bridge/`. It stays disabled by default (`0 MB` RAM, `0%` CPU; `~1.5 MB` RSS when running on CCU3) and ships separately so the core add-on stays under `400 KB`. Deploy with `./deploy.sh -H <ccu-ip> --with-hap <path-to-sentinella-hap>` or package with `./tools/build_addon.sh --with-hap <path>`. Once enabled, jump directly to its configuration page via the **Configure →** button on the `HOMEKIT BRIDGE` dashboard card. See [docs/HOMEKIT.md](docs/HOMEKIT.md) for architecture, supported accessory types, pairing, flash protection, and cross-compilation.
 
 ## Troubleshooting
 
