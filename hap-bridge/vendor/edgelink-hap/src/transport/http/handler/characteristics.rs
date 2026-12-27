@@ -7,8 +7,9 @@ use url::form_urlencoded;
 use crate::{
     pointer,
     transport::http::{
-        handler::JsonHandlerExt, json_response, status_response, CharacteristicResponseBody, ReadResponseObject,
-        Status, WriteObject, WriteResponseObject,
+        handler::{is_verified_session, unauthorized_response, JsonHandlerExt},
+        json_response, status_response, CharacteristicResponseBody, ReadResponseObject, Status, WriteObject,
+        WriteResponseObject,
     },
     Error, Result,
 };
@@ -26,7 +27,7 @@ impl JsonHandlerExt for GetCharacteristics {
         &mut self,
         uri: Uri,
         _: Body,
-        _: pointer::ControllerId,
+        controller_id: pointer::ControllerId,
         _: pointer::EventSubscriptions,
         _: pointer::Config,
         _: pointer::Storage,
@@ -34,6 +35,9 @@ impl JsonHandlerExt for GetCharacteristics {
         _: pointer::EventEmitter,
     ) -> BoxFuture<Result<Response<Body>>> {
         async move {
+            if !is_verified_session(&controller_id) {
+                return unauthorized_response();
+            }
             if let Some(query) = uri.query() {
                 let mut resp_body = CharacteristicResponseBody::<ReadResponseObject> { characteristics: Vec::new() };
                 let mut some_err = false;
@@ -122,7 +126,7 @@ impl JsonHandlerExt for UpdateCharacteristics {
         &mut self,
         _: Uri,
         body: Body,
-        _: pointer::ControllerId,
+        controller_id: pointer::ControllerId,
         event_subscriptions: pointer::EventSubscriptions,
         _: pointer::Config,
         _: pointer::Storage,
@@ -130,6 +134,9 @@ impl JsonHandlerExt for UpdateCharacteristics {
         _: pointer::EventEmitter,
     ) -> BoxFuture<Result<Response<Body>>> {
         async move {
+            if !is_verified_session(&controller_id) {
+                return unauthorized_response();
+            }
             let aggregated_body = hyper::body::aggregate(body).await?;
 
             let write_body: CharacteristicResponseBody<WriteObject> = serde_json::from_slice(aggregated_body.chunk())?;
@@ -170,5 +177,112 @@ impl JsonHandlerExt for UpdateCharacteristics {
             }
         }
         .boxed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::http::handler::test_util::test_deps;
+    use hyper::body::to_bytes;
+    use serde_json::Value;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn get_characteristics_rejects_unverified_session() {
+        let (controller_id, event_subscriptions, config, storage, accessory_database, event_emitter) = test_deps(None);
+        let mut handler = GetCharacteristics::new();
+
+        let resp = handler
+            .handle(
+                Uri::from_static("/characteristics?id=1.1"),
+                Body::empty(),
+                controller_id,
+                event_subscriptions,
+                config,
+                storage,
+                accessory_database,
+                event_emitter,
+            )
+            .await
+            .expect("handler returned Err");
+
+        assert_eq!(resp.status().as_u16(), 470);
+        let bytes = to_bytes(resp.into_body()).await.unwrap();
+        let json: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["status"], -70401);
+    }
+
+    #[tokio::test]
+    async fn get_characteristics_allows_verified_session() {
+        let (controller_id, event_subscriptions, config, storage, accessory_database, event_emitter) =
+            test_deps(Some(Uuid::new_v4()));
+        let mut handler = GetCharacteristics::new();
+
+        let resp = handler
+            .handle(
+                Uri::from_static("/characteristics?id=1.1"),
+                Body::empty(),
+                controller_id,
+                event_subscriptions,
+                config,
+                storage,
+                accessory_database,
+                event_emitter,
+            )
+            .await
+            .expect("handler returned Err");
+
+        assert_ne!(resp.status().as_u16(), 470);
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn update_characteristics_rejects_unverified_session() {
+        let (controller_id, event_subscriptions, config, storage, accessory_database, event_emitter) = test_deps(None);
+        let mut handler = UpdateCharacteristics::new();
+
+        let resp = handler
+            .handle(
+                Uri::from_static("/characteristics"),
+                Body::from(r#"{"characteristics":[{"aid":1,"iid":1,"value":true}]}"#),
+                controller_id,
+                event_subscriptions,
+                config,
+                storage,
+                accessory_database,
+                event_emitter,
+            )
+            .await
+            .expect("handler returned Err");
+
+        assert_eq!(resp.status().as_u16(), 470);
+        let bytes = to_bytes(resp.into_body()).await.unwrap();
+        let json: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["status"], -70401);
+    }
+
+    #[tokio::test]
+    async fn update_characteristics_allows_verified_session() {
+        let (controller_id, event_subscriptions, config, storage, accessory_database, event_emitter) =
+            test_deps(Some(Uuid::new_v4()));
+        let mut handler = UpdateCharacteristics::new();
+
+        let resp = handler
+            .handle(
+                Uri::from_static("/characteristics"),
+                Body::from(r#"{"characteristics":[{"aid":1,"iid":1,"value":true}]}"#),
+                controller_id,
+                event_subscriptions,
+                config,
+                storage,
+                accessory_database,
+                event_emitter,
+            )
+            .await
+            .expect("handler returned Err");
+
+        assert_ne!(resp.status().as_u16(), 470);
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
     }
 }
