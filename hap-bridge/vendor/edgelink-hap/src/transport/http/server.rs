@@ -8,7 +8,7 @@ use log::{debug, error, info};
 use std::{
     net::SocketAddr,
     pin::Pin,
-    sync::Arc,
+    sync::{atomic::AtomicU8, Arc},
     task::{Context, Poll},
 };
 use tokio::net::TcpListener;
@@ -64,6 +64,7 @@ impl Api {
         accessory_database: pointer::AccessoryDatabase,
         event_emitter: pointer::EventEmitter,
         session_sender: oneshot::Sender<Session>,
+        unsuccessful_pair_setup_tries: Arc<AtomicU8>,
     ) -> Self {
         Api {
             controller_id,
@@ -73,7 +74,9 @@ impl Api {
             accessory_database,
             event_emitter,
             handlers: Handlers {
-                pair_setup: Arc::new(Mutex::new(Box::new(TlvHandler::from(PairSetup::new())))),
+                pair_setup: Arc::new(Mutex::new(Box::new(TlvHandler::from(PairSetup::new(
+                    unsuccessful_pair_setup_tries,
+                ))))),
                 pair_verify: Arc::new(Mutex::new(Box::new(TlvHandler::from(PairVerify::new(session_sender))))),
                 accessories: Arc::new(Mutex::new(Box::new(JsonHandler::from(Accessories::new())))),
                 get_characteristics: Arc::new(Mutex::new(Box::new(JsonHandler::from(GetCharacteristics::new())))),
@@ -153,6 +156,7 @@ pub struct Server {
     mdns_responder: pointer::MdnsResponder,
     /// EdgeLinkd patch: wakes the accept loop in [`Server::run_handle`] (see PATCHES.md).
     shutdown: Arc<tokio::sync::Notify>,
+    unsuccessful_pair_setup_tries: Arc<AtomicU8>,
 }
 
 impl Server {
@@ -170,6 +174,7 @@ impl Server {
             event_emitter,
             mdns_responder,
             shutdown: Arc::new(tokio::sync::Notify::new()),
+            unsuccessful_pair_setup_tries: Arc::new(AtomicU8::new(0)),
         }
     }
 
@@ -188,6 +193,7 @@ impl Server {
         let event_emitter = self.event_emitter.clone();
         let mdns_responder = self.mdns_responder.clone();
         let shutdown = self.shutdown.clone();
+        let unsuccessful_pair_setup_tries = self.unsuccessful_pair_setup_tries.clone();
 
         async move {
             let config_lock = config.lock().await;
@@ -229,6 +235,7 @@ impl Server {
                     accessory_database.clone(),
                     event_emitter.clone(),
                     session_sender,
+                    unsuccessful_pair_setup_tries.clone(),
                 );
 
                 event_emitter.lock().await.add_listener(Box::new(move |event| {

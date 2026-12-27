@@ -13,7 +13,14 @@ use srp::{
     server::{SrpServer, UserRecord},
     types::SrpGroup,
 };
-use std::{ops::BitXor, str};
+use std::{
+    ops::BitXor,
+    str,
+    sync::{
+        atomic::{AtomicU8, Ordering},
+        Arc,
+    },
+};
 use uuid::Uuid;
 
 use crate::{
@@ -32,14 +39,26 @@ struct Session {
     shared_secret: Option<Vec<u8>>,
 }
 
+const MAX_UNSUCCESSFUL_TRIES: u8 = 100;
+
 pub struct PairSetup {
     session: Option<Session>,
-    unsuccessful_tries: u8,
+    unsuccessful_tries: Arc<AtomicU8>,
 }
 
 impl PairSetup {
-    pub fn new() -> PairSetup {
-        PairSetup { session: None, unsuccessful_tries: 0 }
+    pub fn new(unsuccessful_tries: Arc<AtomicU8>) -> PairSetup {
+        PairSetup { session: None, unsuccessful_tries }
+    }
+
+    fn max_tries_reached(&self) -> bool {
+        self.unsuccessful_tries.load(Ordering::SeqCst) >= MAX_UNSUCCESSFUL_TRIES
+    }
+
+    fn record_unsuccessful_try(&self) {
+        let _ = self
+            .unsuccessful_tries
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |tries| Some(tries.saturating_add(1)));
     }
 }
 
@@ -112,33 +131,29 @@ impl TlvHandlerExt for PairSetup {
     ) -> BoxFuture<Result<tlv::Container, tlv::ErrorContainer>> {
         async move {
             match step {
-                Step::Start => match handle_start(self, config).await {
-                    Ok(res) => {
-                        self.unsuccessful_tries = 0;
-                        Ok(res)
-                    }
+                Step::Start => match handle_start(self, config, storage).await {
+                    Ok(res) => Ok(res),
                     Err(err) => {
-                        self.unsuccessful_tries += 1;
+                        if !matches!(err, tlv::Error::Unavailable) {
+                            self.record_unsuccessful_try();
+                        }
                         Err(tlv::ErrorContainer::new(StepNumber::SrpStartResponse as u8, err))
                     }
                 },
                 Step::Verify { a_pub, a_proof } => match handle_verify(self, &a_pub, &a_proof).await {
-                    Ok(res) => {
-                        self.unsuccessful_tries = 0;
-                        Ok(res)
-                    }
+                    Ok(res) => Ok(res),
                     Err(err) => {
-                        self.unsuccessful_tries += 1;
+                        self.record_unsuccessful_try();
                         Err(tlv::ErrorContainer::new(StepNumber::SrpVerifyResponse as u8, err))
                     }
                 },
                 Step::Exchange { data } => match handle_exchange(self, config, storage, event_emitter, &data).await {
                     Ok(res) => {
-                        self.unsuccessful_tries = 0;
+                        self.unsuccessful_tries.store(0, Ordering::SeqCst);
                         Ok(res)
                     }
                     Err(err) => {
-                        self.unsuccessful_tries += 1;
+                        self.record_unsuccessful_try();
                         Err(tlv::ErrorContainer::new(StepNumber::ExchangeResponse as u8, err))
                     }
                 },
@@ -148,15 +163,21 @@ impl TlvHandlerExt for PairSetup {
     }
 }
 
-async fn handle_start(handler: &mut PairSetup, config: pointer::Config) -> Result<tlv::Container, tlv::Error> {
+async fn handle_start(
+    handler: &mut PairSetup,
+    config: pointer::Config,
+    storage: pointer::Storage,
+) -> Result<tlv::Container, tlv::Error> {
     info!("pair setup M1: received SRP start request");
 
-    // TODO
-    // If the accessory is already paired, it must respond with the following TLV items:
+    // If the accessory is already paired, it must respond with:
     // kTLVType_State <M2>
     // kTLVType_Error <kTLVError_Unavailable>
+    if storage.lock().await.count_pairings().await? > 0 {
+        return Err(tlv::Error::Unavailable);
+    }
 
-    if handler.unsuccessful_tries > 100 {
+    if handler.max_tries_reached() {
         return Err(tlv::Error::MaxTries);
     }
 
@@ -192,6 +213,10 @@ async fn handle_start(handler: &mut PairSetup, config: pointer::Config) -> Resul
 async fn handle_verify(handler: &mut PairSetup, a_pub: &[u8], a_proof: &[u8]) -> Result<tlv::Container, tlv::Error> {
     info!("pair setup M3: received SRP verify request");
 
+    if handler.max_tries_reached() {
+        return Err(tlv::Error::MaxTries);
+    }
+
     match handler.session {
         None => Err(tlv::Error::Unknown),
         Some(ref mut session) => {
@@ -219,6 +244,10 @@ async fn handle_exchange(
     data: &[u8],
 ) -> Result<tlv::Container, tlv::Error> {
     info!("pair setup M5: received exchange request");
+
+    if handler.max_tries_reached() {
+        return Err(tlv::Error::MaxTries);
+    }
 
     match handler.session {
         None => Err(tlv::Error::Unknown),
@@ -374,6 +403,174 @@ fn verify_client_proof<D: Digest>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{event::EventEmitter, storage::Storage, Config, Result as HapResult};
+    use async_trait::async_trait;
+    use futures::lock::Mutex;
+    use std::sync::RwLock;
+
+    struct StubStorage {
+        pairing_count: usize,
+    }
+
+    #[async_trait]
+    impl Storage for StubStorage {
+        async fn load_config(&self) -> HapResult<Config> {
+            unimplemented!()
+        }
+        async fn save_config(&mut self, _config: &Config) -> HapResult<()> {
+            unimplemented!()
+        }
+        async fn delete_config(&mut self) -> HapResult<()> {
+            unimplemented!()
+        }
+        async fn load_aid_cache(&self) -> HapResult<Vec<u64>> {
+            unimplemented!()
+        }
+        async fn save_aid_cache(&mut self, _aid_cache: &[u64]) -> HapResult<()> {
+            unimplemented!()
+        }
+        async fn delete_aid_cache(&mut self) -> HapResult<()> {
+            unimplemented!()
+        }
+        async fn load_pairing(&self, _id: &Uuid) -> HapResult<Pairing> {
+            unimplemented!()
+        }
+        async fn save_pairing(&mut self, _pairing: &Pairing) -> HapResult<()> {
+            unimplemented!()
+        }
+        async fn delete_pairing(&mut self, _id: &Uuid) -> HapResult<()> {
+            unimplemented!()
+        }
+        async fn list_pairings(&self) -> HapResult<Vec<Pairing>> {
+            unimplemented!()
+        }
+        async fn count_pairings(&self) -> HapResult<usize> {
+            Ok(self.pairing_count)
+        }
+        async fn load_bytes(&self, _key: &str) -> HapResult<Vec<u8>> {
+            unimplemented!()
+        }
+        async fn save_bytes(&mut self, _key: &str, _value: &[u8]) -> HapResult<()> {
+            unimplemented!()
+        }
+        async fn delete_bytes(&mut self, _key: &str) -> HapResult<()> {
+            unimplemented!()
+        }
+    }
+
+    fn test_config() -> pointer::Config {
+        Arc::new(Mutex::new(Config::default()))
+    }
+
+    fn test_storage(pairing_count: usize) -> pointer::Storage {
+        Arc::new(Mutex::new(Box::new(StubStorage { pairing_count })))
+    }
+
+    fn test_event_emitter() -> pointer::EventEmitter {
+        Arc::new(Mutex::new(EventEmitter::new()))
+    }
+
+    fn test_controller_id() -> pointer::ControllerId {
+        Arc::new(RwLock::new(None))
+    }
+
+    fn error_code(err: tlv::ErrorContainer) -> u8 {
+        let decoded = tlv::decode(&err.encode());
+        decoded[&(Type::Error as u8)][0]
+    }
+
+    #[tokio::test]
+    async fn handle_start_rejects_when_already_paired() {
+        let tries = Arc::new(AtomicU8::new(0));
+        let mut handler = PairSetup::new(tries.clone());
+
+        let err = handle_start(&mut handler, test_config(), test_storage(1)).await.unwrap_err();
+        assert_eq!(err as u8, tlv::Error::Unavailable as u8);
+
+        let err_container = handler
+            .handle(Step::Start, test_controller_id(), test_config(), test_storage(1), test_event_emitter())
+            .await
+            .unwrap_err();
+        assert_eq!(error_code(err_container), tlv::Error::Unavailable as u8);
+        assert_eq!(tries.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn retry_counter_persists_across_instances_and_enforces_max_tries() {
+        let tries = Arc::new(AtomicU8::new(MAX_UNSUCCESSFUL_TRIES - 1));
+        let mut first = PairSetup::new(tries.clone());
+        let mut second = PairSetup::new(tries.clone());
+
+        // One failed attempt on the first connection reaches MAX_UNSUCCESSFUL_TRIES.
+        let err = first
+            .handle(
+                Step::Verify { a_pub: vec![], a_proof: vec![] },
+                test_controller_id(),
+                test_config(),
+                test_storage(0),
+                test_event_emitter(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error_code(err), tlv::Error::Unknown as u8);
+        assert_eq!(tries.load(Ordering::SeqCst), MAX_UNSUCCESSFUL_TRIES);
+
+        // A separate PairSetup instance sharing the counter must reject Start, Verify, and Exchange.
+        let start_err = second
+            .handle(Step::Start, test_controller_id(), test_config(), test_storage(0), test_event_emitter())
+            .await
+            .unwrap_err();
+        assert_eq!(error_code(start_err), tlv::Error::MaxTries as u8);
+
+        let verify_err = second
+            .handle(
+                Step::Verify { a_pub: vec![], a_proof: vec![] },
+                test_controller_id(),
+                test_config(),
+                test_storage(0),
+                test_event_emitter(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error_code(verify_err), tlv::Error::MaxTries as u8);
+
+        let exchange_err = second
+            .handle(
+                Step::Exchange { data: vec![] },
+                test_controller_id(),
+                test_config(),
+                test_storage(0),
+                test_event_emitter(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error_code(exchange_err), tlv::Error::MaxTries as u8);
+    }
+
+    #[tokio::test]
+    async fn start_does_not_reset_retry_counter() {
+        let tries = Arc::new(AtomicU8::new(5));
+        let mut handler = PairSetup::new(tries.clone());
+
+        let res = handler
+            .handle(Step::Start, test_controller_id(), test_config(), test_storage(0), test_event_emitter())
+            .await;
+        assert!(res.is_ok());
+        assert_eq!(tries.load(Ordering::SeqCst), 5);
+    }
+
+    #[tokio::test]
+    async fn retry_counter_saturates_at_u8_max() {
+        let tries = Arc::new(AtomicU8::new(u8::MAX));
+        let mut handler = PairSetup::new(tries.clone());
+
+        let err = handler
+            .handle(Step::Start, test_controller_id(), test_config(), test_storage(0), test_event_emitter())
+            .await
+            .unwrap_err();
+        assert_eq!(error_code(err), tlv::Error::MaxTries as u8);
+        assert_eq!(tries.load(Ordering::SeqCst), u8::MAX);
+    }
 
     #[test]
     fn test_verify_client_proof() {
