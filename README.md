@@ -274,6 +274,15 @@ Enabled by default and local-only. Reads the BidCoS duty cycle through `tclrpc.s
 
 The status badge follows the duty cycle: below `50%` OPTIMAL, `50-80%` WARNING, above `80%` CRITICAL.
 
+Optional settings in the settings drawer or `config/plugins/ccu_health.env` (see [`config/plugins/ccu_health.env.example`](config/plugins/ccu_health.env.example)):
+
+| Key | Default | Description |
+|---|---|---|
+| `CCU_NOTIFY_DC_ENABLED` | `0` | Send a Signal alert when Duty Cycle exceeds `CCU_NOTIFY_DC_THRESHOLD` |
+| `CCU_NOTIFY_DC_THRESHOLD` | `80` | Duty Cycle alert threshold in percent (`0..100`) |
+| `CCU_AUTO_ACK_ENABLED` | `0` | Opt-in: periodically acknowledge confirmable CCU3 service messages (*Servicemeldungen*) via local ReGa (`127.0.0.1:8181/tclrega.exe`), matching the WebUI's *Alle bestätigen* action (`OPERATION_WRITE` or no trigger datapoint) |
+| `CCU_AUTO_ACK_INTERVAL_MIN` | `120` | Minimum interval between auto-acknowledge runs in minutes (`5..10080`) |
+
 ### Weather (Open-Meteo)
 
 Enabled by default. No API key. Set `WEATHER_CITY`, `WEATHER_LAT`, and `WEATHER_LON` in `config/plugins/weather.env` to override the location. When any of them is missing, the plugin resolves it once via `https://ipapi.co/json/` and caches the result back into `weather.env`; explicit values from the settings drawer are never replaced.

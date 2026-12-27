@@ -260,6 +260,15 @@ Standardmäßig aktiv und rein lokal. Liest den BidCoS-Duty-Cycle über `tclrpc.
 
 Der Status-Badge folgt dem Duty Cycle: unter `50 %` OPTIMAL, `50-80 %` WARNING, über `80 %` KRITISCH.
 
+Optionale Einstellungen im Einstellungs-Menü oder in `config/plugins/ccu_health.env` (siehe [`config/plugins/ccu_health.env.example`](config/plugins/ccu_health.env.example)):
+
+| Schlüssel | Standard | Beschreibung |
+|---|---|---|
+| `CCU_NOTIFY_DC_ENABLED` | `0` | Signal-Warnung senden, sobald der Duty Cycle `CCU_NOTIFY_DC_THRESHOLD` überschreitet |
+| `CCU_NOTIFY_DC_THRESHOLD` | `80` | Duty-Cycle-Schwellenwert in Prozent (`0..100`) |
+| `CCU_AUTO_ACK_ENABLED` | `0` | Opt-in: quittierbare CCU3-Servicemeldungen regelmäßig über lokales ReGa (`127.0.0.1:8181/tclrega.exe`) bestätigen — entspricht *Alle bestätigen* in der WebUI (`OPERATION_WRITE` oder ohne Trigger-Datenpunkt) |
+| `CCU_AUTO_ACK_INTERVAL_MIN` | `120` | Mindestintervall zwischen automatischen Bestätigungen in Minuten (`5..10080`) |
+
 ### Wetter (Open-Meteo)
 
 Standardmäßig aktiv. Kein API-Schlüssel. `WEATHER_CITY`, `WEATHER_LAT` und `WEATHER_LON` in `config/plugins/weather.env` setzen, um den Standort zu überschreiben. Fehlt einer der Werte, löst das Plugin ihn einmalig über `https://ipapi.co/json/` auf und speichert das Ergebnis in `weather.env`; explizite Werte aus dem Einstellungs-Menü werden nie ersetzt.
