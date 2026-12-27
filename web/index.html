@@ -458,6 +458,20 @@
                             <span class="suffix" aria-hidden="true">%</span>
                         </span>
                     </label>
+                    <label class="switch-row" for="ccu-auto-ack-enabled">
+                        <span class="field-label" data-i18n="ccuAutoAck">Servicemeldungen automatisch bestätigen</span>
+                        <input class="switch" id="ccu-auto-ack-enabled" name="ccu_auto_ack_enabled" type="checkbox" role="switch">
+                    </label>
+                    <label class="field" for="ccu-auto-ack-interval-min">
+                        <span class="field-label" data-i18n="ccuAutoAckInterval">Bestätigungsintervall</span>
+                        <span class="input-suffix">
+                            <input class="input" id="ccu-auto-ack-interval-min" name="ccu_auto_ack_interval_min" type="number"
+                                   inputmode="numeric" min="5" max="10080" step="1" value="120"
+                                   aria-label="Bestätigungsintervall" data-i18n-aria="ccuAutoAckInterval">
+                            <span class="suffix" aria-hidden="true">min</span>
+                        </span>
+                    </label>
+                    <p class="field-hint" data-i18n="ccuAutoAckHint">Bestätigt regelmäßig nur quittierbare Meldungen (entspricht „Alle bestätigen“ in der WebUI).</p>
                 </div>
                 <label class="switch-row" for="plugin-toggle-15_weather">
                     <span class="field-label" data-i18n="pluginNameWeather">Weather (Open-Meteo)</span>

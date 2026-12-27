@@ -3733,6 +3733,8 @@ if (JSON.stringify(allOn) !== JSON.stringify(["ccu_health","weather","forecast_s
         check(cfg_get.get("renault_notify_high_soc") == 80, "GET reflects renault_notify_high_soc", failures)
         check(cfg_get.get("ccu_notify_dc_enabled") is True, "GET reflects ccu_notify_dc_enabled", failures)
         check(cfg_get.get("ccu_notify_dc_threshold") == 80, "GET reflects ccu_notify_dc_threshold", failures)
+        check(cfg_get.get("ccu_auto_ack_enabled") is False, "GET defaults ccu_auto_ack_enabled to False (opt-in)", failures)
+        check(cfg_get.get("ccu_auto_ack_interval_min") == 120, "GET defaults ccu_auto_ack_interval_min to 120", failures)
 
         # POST update new values via settings.cgi
         st_post, cfg_post = parse_cgi(run_cgi(
@@ -3746,18 +3748,24 @@ if (JSON.stringify(allOn) !== JSON.stringify(["ccu_health","weather","forecast_s
                 "renault_notify_high_soc": 85,
                 "ccu_notify_dc_enabled": True,
                 "ccu_notify_dc_threshold": 75,
+                "ccu_auto_ack_enabled": True,
+                "ccu_auto_ack_interval_min": 90,
             })
         ))
         check(st_post == "200 OK", f"POST settings returns 200 (got {st_post})", failures)
         check(cfg_post.get("renault_notify_low_soc") == 15, "POST response returns new renault_notify_low_soc", failures)
         check(cfg_post.get("renault_notify_high_soc") == 85, "POST response returns new renault_notify_high_soc", failures)
         check(cfg_post.get("ccu_notify_dc_threshold") == 75, "POST response returns new ccu_notify_dc_threshold", failures)
+        check(cfg_post.get("ccu_auto_ack_enabled") is True, "POST response returns ccu_auto_ack_enabled=True", failures)
+        check(cfg_post.get("ccu_auto_ack_interval_min") == 90, "POST response returns ccu_auto_ack_interval_min=90", failures)
 
         check("RENAULT_NOTIFY_LOW_SOC='15'" in renault_notif_env_file.read_text(), "renault.env persisted low_soc=15", failures)
         check("RENAULT_NOTIFY_HIGH_SOC='85'" in renault_notif_env_file.read_text(), "renault.env persisted high_soc=85", failures)
         check((renault_notif_env_file.stat().st_mode & 0o777) == 0o600, "renault.env mode stays 600", failures)
 
         check("CCU_NOTIFY_DC_THRESHOLD='75'" in ccu_notif_env_file.read_text(), "ccu_health.env persisted dc_threshold=75", failures)
+        check("CCU_AUTO_ACK_ENABLED='1'" in ccu_notif_env_file.read_text(), "ccu_health.env persisted auto_ack_enabled=1", failures)
+        check("CCU_AUTO_ACK_INTERVAL_MIN='90'" in ccu_notif_env_file.read_text(), "ccu_health.env persisted auto_ack_interval_min=90", failures)
         check((ccu_notif_env_file.stat().st_mode & 0o777) == 0o600, "ccu_health.env mode stays 600", failures)
 
         # 30f. Validation guards: non-numeric and out-of-range thresholds rejected
@@ -3771,6 +3779,10 @@ if (JSON.stringify(allOn) !== JSON.stringify(["ccu_health","weather","forecast_s
             ('{"ccu_notify_dc_threshold": -1}', "negative ccu_notify_dc_threshold"),
             ('{"ccu_notify_dc_threshold": 120}', "out-of-range ccu_notify_dc_threshold > 100"),
             ('{"ccu_notify_dc_enabled": "maybe"}', "non-boolean ccu_notify_dc_enabled"),
+            ('{"ccu_auto_ack_enabled": "maybe"}', "non-boolean ccu_auto_ack_enabled"),
+            ('{"ccu_auto_ack_interval_min": "bad"}', "non-numeric ccu_auto_ack_interval_min"),
+            ('{"ccu_auto_ack_interval_min": 4}', "out-of-range ccu_auto_ack_interval_min < 5"),
+            ('{"ccu_auto_ack_interval_min": 10081}', "out-of-range ccu_auto_ack_interval_min > 10080"),
             ('{"renault_notify_low_enabled": "invalid"}', "non-boolean renault_notify_low_enabled"),
         ]:
             st_err, res_err = parse_cgi(run_cgi(notif_addon, "POST", "settings", body=bad_body))
@@ -3779,6 +3791,66 @@ if (JSON.stringify(allOn) !== JSON.stringify(["ccu_health","weather","forecast_s
         # Stored values must remain completely unchanged after rejected payloads
         check("RENAULT_NOTIFY_LOW_SOC='15'" in renault_notif_env_file.read_text(), "rejected payloads leave renault.env unchanged", failures)
         check("CCU_NOTIFY_DC_THRESHOLD='75'" in ccu_notif_env_file.read_text(), "rejected payloads leave ccu_health.env unchanged", failures)
+        check("CCU_AUTO_ACK_INTERVAL_MIN='90'" in ccu_notif_env_file.read_text(), "rejected payloads leave auto_ack_interval unchanged", failures)
+
+        # 30f2. Runtime auto-ack execution and throttling against a mock ReGa server
+        rega_hits = []
+        class MockRegaHandler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length).decode("utf-8", "replace")
+                rega_hits.append(body)
+                resp = b"OK|1|2|3\r\n<xml></xml>\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/xml")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+            def log_message(self, fmt, *args):
+                pass
+
+        rega_srv = ThreadingHTTPServer(("127.0.0.1", 0), MockRegaHandler)
+        rega_thread = threading.Thread(target=rega_srv.serve_forever, daemon=True)
+        rega_thread.start()
+        try:
+            rega_url = f"http://127.0.0.1:{rega_srv.server_address[1]}/tclrega.exe"
+            ccu_ack_state = notif_addon / "state" / "plugins_ack_test"
+            ccu_ack_state.mkdir(parents=True, exist_ok=True)
+            ccu_ack_env = notif_addon / "config" / "plugins" / "ccu_health_ack_test.env"
+            base_env = os.environ.copy()
+            base_env.update({
+                "CCU_HEALTH_ADDON_DIR": str(notif_addon),
+                "CCU_HEALTH_STATE_DIR": str(ccu_ack_state),
+                "CCU_HEALTH_ENV": str(ccu_ack_env),
+                "CCU_DUTY_CYCLE_OVERRIDE": "21",
+                "CCU_REGA_URL": rega_url,
+            })
+
+            # Disabled by default -> 0 ReGa calls
+            ccu_ack_env.write_text("CCU_AUTO_ACK_ENABLED='0'\nCCU_AUTO_ACK_INTERVAL_MIN='120'\n")
+            subprocess.run(["sh", str(ROOT / "plugins.d" / "10_ccu_health.sh")], env=base_env, check=True, capture_output=True)
+            check(len(rega_hits) == 0, "auto-ack makes 0 ReGa calls when disabled", failures)
+
+            # Enabled -> 1 ReGa call with AlReceipt & OPERATION_WRITE guard, writes stamp file
+            ccu_ack_env.write_text("CCU_AUTO_ACK_ENABLED='1'\nCCU_AUTO_ACK_INTERVAL_MIN='120'\n")
+            subprocess.run(["sh", str(ROOT / "plugins.d" / "10_ccu_health.sh")], env=base_env, check=True, capture_output=True)
+            check(len(rega_hits) == 1, f"auto-ack makes 1 ReGa call when enabled (got {len(rega_hits)})", failures)
+            if rega_hits:
+                check("OPERATION_WRITE" in rega_hits[0] and "AlReceipt()" in rega_hits[0],
+                      "auto-ack ReGa script checks OPERATION_WRITE before AlReceipt()", failures)
+            check((ccu_ack_state / ".ccu_auto_ack_last").is_file(), "auto-ack writes timestamp stamp file", failures)
+
+            # Immediate rerun -> throttled (still 1 ReGa call)
+            subprocess.run(["sh", str(ROOT / "plugins.d" / "10_ccu_health.sh")], env=base_env, check=True, capture_output=True)
+            check(len(rega_hits) == 1, f"auto-ack throttles reruns inside interval (got {len(rega_hits)})", failures)
+
+            # Expired stamp -> runs again (2 ReGa calls)
+            (ccu_ack_state / ".ccu_auto_ack_last").write_text("1000\n")
+            subprocess.run(["sh", str(ROOT / "plugins.d" / "10_ccu_health.sh")], env=base_env, check=True, capture_output=True)
+            check(len(rega_hits) == 2, f"auto-ack runs again after interval expires (got {len(rega_hits)})", failures)
+        finally:
+            rega_srv.shutdown()
+            rega_srv.server_close()
 
         # 30g. UI & deployment coverage
         html_text = (ROOT / "web" / "index.html").read_text()
@@ -3786,11 +3858,15 @@ if (JSON.stringify(allOn) !== JSON.stringify(["ccu_health","weather","forecast_s
         check('id="ccu-notify-settings"' in html_text, "index.html has CCU notify controls", failures)
         check('id="renault-notify-settings"' in html_text, "index.html has Renault notify controls", failures)
         check('id="ccu-notify-dc-enabled"' in html_text, "index.html has ccu-notify-dc-enabled switch", failures)
+        check('id="ccu-auto-ack-enabled"' in html_text, "index.html has ccu-auto-ack-enabled switch", failures)
+        check('id="ccu-auto-ack-interval-min"' in html_text, "index.html has ccu-auto-ack-interval-min input", failures)
         check('id="renault-notify-low-enabled"' in html_text, "index.html has renault-notify-low-enabled switch", failures)
         check('id="renault-notify-high-enabled"' in html_text, "index.html has renault-notify-high-enabled switch", failures)
         check("Warnung bei niedrigem SoC" in app_js_text, "app.js has German label Warnung bei niedrigem SoC", failures)
         check("Benachrichtigung bei Ladeziel" in app_js_text, "app.js has German label Benachrichtigung bei Ladeziel", failures)
         check("Duty-Cycle-Warnung" in app_js_text, "app.js has German label Duty-Cycle-Warnung", failures)
+        check("Servicemeldungen automatisch bestätigen" in app_js_text, "app.js has German label Servicemeldungen automatisch bestätigen", failures)
+        check("Auto-acknowledge service messages" in app_js_text, "app.js has English label Auto-acknowledge service messages", failures)
         check("lib/plugin_notify.sh" in (ROOT / "deploy.sh").read_text(), "deploy.sh stages lib/plugin_notify.sh", failures)
         check("ccu_health.env.example" in (ROOT / "deploy.sh").read_text(), "deploy.sh stages ccu_health.env.example", failures)
 
