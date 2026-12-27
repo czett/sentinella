@@ -231,6 +231,10 @@
             renaultNotifyHighSoc: "Target SoC",
             ccuNotifyDc: "Duty cycle warning",
             ccuNotifyDcThreshold: "Duty cycle threshold",
+            ccuAutoAck: "Auto-acknowledge service messages",
+            ccuAutoAckInterval: "Acknowledge interval",
+            ccuAutoAckHint: "Periodically acknowledges only confirmable messages (same as \"Confirm all\" in the WebUI).",
+            ccuAutoAckIntervalInvalid: "Enter an interval between 5 and 10080 minutes.",
             thresholdPercentInvalid: "Enter a valid percentage between 0 and 100.",
             animations: "ANIMATIONS",
             animationsLabel: "ANIMATIONS",
@@ -461,6 +465,10 @@
             renaultNotifyHighSoc: "Ladeziel",
             ccuNotifyDc: "Duty-Cycle-Warnung",
             ccuNotifyDcThreshold: "Duty-Cycle-Schwellenwert",
+            ccuAutoAck: "Servicemeldungen automatisch bestätigen",
+            ccuAutoAckInterval: "Bestätigungsintervall",
+            ccuAutoAckHint: "Bestätigt regelmäßig nur quittierbare Meldungen (entspricht „Alle bestätigen“ in der WebUI).",
+            ccuAutoAckIntervalInvalid: "Geben Sie ein Intervall zwischen 5 und 10080 Minuten ein.",
             thresholdPercentInvalid: "Geben Sie einen gültigen Prozentwert zwischen 0 und 100 ein.",
             animations: "ANIMATIONEN",
             animationsLabel: "ANIMATIONEN",
@@ -650,6 +658,8 @@
         renaultTestStatus: $("renault-test-status"),
         ccuNotifyDc: $("ccu-notify-dc-enabled"),
         ccuNotifyDcThreshold: $("ccu-notify-dc-threshold"),
+        ccuAutoAck: $("ccu-auto-ack-enabled"),
+        ccuAutoAckInterval: $("ccu-auto-ack-interval-min"),
         weatherCity: $("weather-city"),
         weatherLat: $("weather-lat"),
         weatherLon: $("weather-lon"),
@@ -2933,6 +2943,12 @@
         if (el.ccuNotifyDcThreshold) {
             el.ccuNotifyDcThreshold.value = String(data.ccu_notify_dc_threshold !== undefined ? data.ccu_notify_dc_threshold : 80);
         }
+        if (el.ccuAutoAck) {
+            el.ccuAutoAck.checked = data.ccu_auto_ack_enabled === true;
+        }
+        if (el.ccuAutoAckInterval) {
+            el.ccuAutoAckInterval.value = String(data.ccu_auto_ack_interval_min !== undefined ? data.ccu_auto_ack_interval_min : 120);
+        }
         if (el.weatherCity) {
             el.weatherCity.value = String(data.weather_city !== undefined ? data.weather_city : "LOKAL");
         }
@@ -3133,6 +3149,17 @@
             }
         }
 
+        if (el.ccuAutoAck && el.ccuAutoAck.checked && el.ccuAutoAckInterval) {
+            var cAckRaw = el.ccuAutoAckInterval.value.trim();
+            var cAck = Number(cAckRaw);
+            if (!cAckRaw || !Number.isInteger(cAck) || cAck < 5 || cAck > 10080) {
+                return {
+                    field: "ccu-auto-ack-interval-min",
+                    text: t("ccuAutoAckIntervalInvalid")
+                };
+            }
+        }
+
         if (el.renaultNotifyLow && el.renaultNotifyLow.checked && el.renaultNotifyLowSoc) {
             var rLowRaw = el.renaultNotifyLowSoc.value.trim();
             var rLow = Number(rLowRaw);
@@ -3307,6 +3334,12 @@
         }
         if (el.ccuNotifyDcThreshold) {
             payload.ccu_notify_dc_threshold = Number(el.ccuNotifyDcThreshold.value.trim() || 80);
+        }
+        if (el.ccuAutoAck) {
+            payload.ccu_auto_ack_enabled = el.ccuAutoAck.checked;
+        }
+        if (el.ccuAutoAckInterval) {
+            payload.ccu_auto_ack_interval_min = Number(el.ccuAutoAckInterval.value.trim() || 120);
         }
         if (el.weatherCity) {
             payload.weather_city = el.weatherCity.value.trim() || "LOKAL";
@@ -3954,6 +3987,10 @@
     bindAutoSave(el.ccuNotifyDc, function (i) { return { ccu_notify_dc_enabled: i.checked }; });
     bindAutoSave(el.ccuNotifyDcThreshold, function (i) {
         return { ccu_notify_dc_threshold: Number(i.value.trim() || 80) };
+    });
+    bindAutoSave(el.ccuAutoAck, function (i) { return { ccu_auto_ack_enabled: i.checked }; });
+    bindAutoSave(el.ccuAutoAckInterval, function (i) {
+        return { ccu_auto_ack_interval_min: Number(i.value.trim() || 120) };
     });
     bindAutoSave(el.weatherCity, function (i) { return { weather_city: i.value.trim() || "LOKAL" }; });
     bindAutoSave(el.weatherLat, function (i) { return { weather_lat: i.value.trim().replace(",", ".") }; });
