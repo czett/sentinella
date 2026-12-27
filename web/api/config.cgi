@@ -133,6 +133,8 @@ RENAULT_NOTIFY_HIGH_ENABLED=0
 RENAULT_NOTIFY_HIGH_SOC=80
 CCU_NOTIFY_DC_ENABLED=0
 CCU_NOTIFY_DC_THRESHOLD=80
+CCU_AUTO_ACK_ENABLED=0
+CCU_AUTO_ACK_INTERVAL_MIN=120
 CCU_SENSOR_ALERT_ENABLED=false
 CCU_SENSOR_ALERT_AFTER=20:00
 CCU_SENSOR_ALERT_OPEN_MIN=0
@@ -520,6 +522,10 @@ msg() {
         en:ccu_dc_threshold_invalid) printf 'Enter a Duty Cycle threshold between 0 and 100.' ;;
         de:ccu_dc_en_bool) printf 'Ungültiger Wert für Duty-Cycle-Warnung.' ;;
         en:ccu_dc_en_bool) printf 'Invalid boolean for Duty Cycle warning.' ;;
+        de:ccu_auto_ack_en_bool) printf 'Ungültiger Wert für das automatische Bestätigen von Servicemeldungen.' ;;
+        en:ccu_auto_ack_en_bool) printf 'Invalid boolean for service message auto-acknowledge.' ;;
+        de:ccu_auto_ack_interval_invalid) printf 'Geben Sie ein Intervall zwischen 5 und 10080 Minuten ein.' ;;
+        en:ccu_auto_ack_interval_invalid) printf 'Enter an interval between 5 and 10080 minutes.' ;;
         de:write_ccu_health) printf 'Die CCU3-System-Konfiguration kann nicht geschrieben werden.' ;;
         en:write_ccu_health) printf 'Cannot write the CCU3 system configuration.' ;;
         de:weather_city_invalid) printf 'Geben Sie einen gültigen Stadtnamen/Standort ein.' ;;
@@ -807,12 +813,18 @@ load_renault_env() {
 load_ccu_health_env() {
     CCU_NOTIFY_DC_ENABLED=0
     CCU_NOTIFY_DC_THRESHOLD=80
+    CCU_AUTO_ACK_ENABLED=0
+    CCU_AUTO_ACK_INTERVAL_MIN=120
     if [ -r "$CCU_HEALTH_ENV_FILE" ]; then
         # shellcheck source=/dev/null
         . "$CCU_HEALTH_ENV_FILE" 2>/dev/null || true
     fi
     case "$CCU_NOTIFY_DC_ENABLED" in 1|true|TRUE|on|ON|yes|YES) CCU_NOTIFY_DC_ENABLED=1 ;; *) CCU_NOTIFY_DC_ENABLED=0 ;; esac
     is_uint "$CCU_NOTIFY_DC_THRESHOLD" || CCU_NOTIFY_DC_THRESHOLD=80
+    case "$CCU_AUTO_ACK_ENABLED" in 1|true|TRUE|on|ON|yes|YES) CCU_AUTO_ACK_ENABLED=1 ;; *) CCU_AUTO_ACK_ENABLED=0 ;; esac
+    if ! is_uint "$CCU_AUTO_ACK_INTERVAL_MIN" || [ "$CCU_AUTO_ACK_INTERVAL_MIN" -lt 5 ] || [ "$CCU_AUTO_ACK_INTERVAL_MIN" -gt 10080 ]; then
+        CCU_AUTO_ACK_INTERVAL_MIN=120
+    fi
     return 0
 }
 
@@ -978,6 +990,8 @@ config_payload() {
     [ "$RENAULT_NOTIFY_HIGH_ENABLED" = "1" ] && _renault_high_en=true
     _ccu_dc_en=false
     [ "$CCU_NOTIFY_DC_ENABLED" = "1" ] && _ccu_dc_en=true
+    _ccu_auto_ack_en=false
+    [ "$CCU_AUTO_ACK_ENABLED" = "1" ] && _ccu_auto_ack_en=true
     _notify_disabled=false
     [ "$NOTIFY_DISABLED" = "1" ] && _notify_disabled=true
     _ccu_sensor_alert_en=false
@@ -1013,6 +1027,8 @@ config_payload() {
     printf ',"renault_notify_high_soc":%s' "$RENAULT_NOTIFY_HIGH_SOC"
     printf ',"ccu_notify_dc_enabled":%s' "$_ccu_dc_en"
     printf ',"ccu_notify_dc_threshold":%s' "$CCU_NOTIFY_DC_THRESHOLD"
+    printf ',"ccu_auto_ack_enabled":%s' "$_ccu_auto_ack_en"
+    printf ',"ccu_auto_ack_interval_min":%s' "$CCU_AUTO_ACK_INTERVAL_MIN"
     printf ',"weather_city":%s' "$(json_str "$WEATHER_CITY")"
     printf ',"weather_lat":%s' "$(json_str "$WEATHER_LAT")"
     printf ',"weather_lon":%s' "$(json_str "$WEATHER_LON")"
@@ -1152,6 +1168,8 @@ EOF
 save_ccu_health_env() {
     _c_dc_en=${1:-$CCU_NOTIFY_DC_ENABLED}
     _c_dc_thresh=${2:-$CCU_NOTIFY_DC_THRESHOLD}
+    _c_ack_en=${3:-$CCU_AUTO_ACK_ENABLED}
+    _c_ack_min=${4:-$CCU_AUTO_ACK_INTERVAL_MIN}
 
     mkdir -p "$CCU_HEALTH_CONFIG_DIR" 2>/dev/null || return 1
     chmod 700 "$ADDON_DIR/config" "$CCU_HEALTH_CONFIG_DIR" 2>/dev/null || true
@@ -1166,6 +1184,8 @@ save_ccu_health_env() {
 # Sentinella - CCU3 Health plugin configuration (mode 600)
 CCU_NOTIFY_DC_ENABLED='0'
 CCU_NOTIFY_DC_THRESHOLD='80'
+CCU_AUTO_ACK_ENABLED='0'
+CCU_AUTO_ACK_INTERVAL_MIN='120'
 EOF
         fi
     ) || return 1
@@ -1173,6 +1193,8 @@ EOF
     chmod 600 "$CCU_HEALTH_TMP_FILE" 2>/dev/null || true
     env_set "$CCU_HEALTH_TMP_FILE" CCU_NOTIFY_DC_ENABLED "$_c_dc_en" || return 1
     env_set "$CCU_HEALTH_TMP_FILE" CCU_NOTIFY_DC_THRESHOLD "$_c_dc_thresh" || return 1
+    env_set "$CCU_HEALTH_TMP_FILE" CCU_AUTO_ACK_ENABLED "$_c_ack_en" || return 1
+    env_set "$CCU_HEALTH_TMP_FILE" CCU_AUTO_ACK_INTERVAL_MIN "$_c_ack_min" || return 1
     chmod 600 "$CCU_HEALTH_TMP_FILE" 2>/dev/null || true
 
     mv -f "$CCU_HEALTH_TMP_FILE" "$CCU_HEALTH_ENV_FILE" 2>/dev/null || return 1
@@ -1497,6 +1519,8 @@ parse_and_validate_renault() {
 parse_and_validate_ccu_health() {
     _c_dc_en_val=$CCU_NOTIFY_DC_ENABLED
     _c_dc_thresh_val=$CCU_NOTIFY_DC_THRESHOLD
+    _c_ack_en_val=$CCU_AUTO_ACK_ENABLED
+    _c_ack_min_val=$CCU_AUTO_ACK_INTERVAL_MIN
     _want_ccu_health=0
 
     if body_has ccu_notify_dc_enabled; then
@@ -1514,6 +1538,24 @@ parse_and_validate_ccu_health() {
             fail "400 Bad Request" "$(msg ccu_dc_threshold_invalid)" "ccu_notify_dc_threshold"
         fi
         _c_dc_thresh_val=$_c_dc_thresh
+        _want_ccu_health=1
+    fi
+
+    if body_has ccu_auto_ack_enabled; then
+        _c_ack_en=$(body_bool ccu_auto_ack_enabled)
+        if [ -z "$_c_ack_en" ]; then
+            fail "400 Bad Request" "$(msg ccu_auto_ack_en_bool)" "ccu_auto_ack_enabled"
+        fi
+        [ "$_c_ack_en" = "true" ] && _c_ack_en_val=1 || _c_ack_en_val=0
+        _want_ccu_health=1
+    fi
+
+    if body_has ccu_auto_ack_interval_min; then
+        _c_ack_min=$(body_num ccu_auto_ack_interval_min)
+        if ! is_uint "$_c_ack_min" || [ "$_c_ack_min" -lt 5 ] || [ "$_c_ack_min" -gt 10080 ]; then
+            fail "400 Bad Request" "$(msg ccu_auto_ack_interval_invalid)" "ccu_auto_ack_interval_min"
+        fi
+        _c_ack_min_val=$_c_ack_min
         _want_ccu_health=1
     fi
 }
@@ -1896,6 +1938,7 @@ save_config() {
 
     if [ "$_want_ccu_health" = "1" ]; then
         save_ccu_health_env "$_c_dc_en_val" "$_c_dc_thresh_val" \
+            "$_c_ack_en_val" "$_c_ack_min_val" \
             || fail "500 Internal Server Error" "$(msg write_ccu_health)"
     fi
 

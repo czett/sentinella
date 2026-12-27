@@ -118,9 +118,15 @@ is_uint() {
 
 CCU_NOTIFY_DC_ENABLED=${CCU_NOTIFY_DC_ENABLED:-0}
 CCU_NOTIFY_DC_THRESHOLD=${CCU_NOTIFY_DC_THRESHOLD:-80}
+CCU_AUTO_ACK_ENABLED=${CCU_AUTO_ACK_ENABLED:-0}
+CCU_AUTO_ACK_INTERVAL_MIN=${CCU_AUTO_ACK_INTERVAL_MIN:-120}
 
 case "$CCU_NOTIFY_DC_ENABLED" in 1|true|TRUE|on|ON|yes|YES) CCU_NOTIFY_DC_ENABLED=1 ;; *) CCU_NOTIFY_DC_ENABLED=0 ;; esac
 is_uint "$CCU_NOTIFY_DC_THRESHOLD" || CCU_NOTIFY_DC_THRESHOLD=80
+case "$CCU_AUTO_ACK_ENABLED" in 1|true|TRUE|on|ON|yes|YES) CCU_AUTO_ACK_ENABLED=1 ;; *) CCU_AUTO_ACK_ENABLED=0 ;; esac
+if ! is_uint "$CCU_AUTO_ACK_INTERVAL_MIN" || [ "$CCU_AUTO_ACK_INTERVAL_MIN" -lt 5 ] || [ "$CCU_AUTO_ACK_INTERVAL_MIN" -gt 10080 ]; then
+    CCU_AUTO_ACK_INTERVAL_MIN=120
+fi
 
 for _pnotify in \
     "$ADDON_DIR/lib/plugin_notify.sh" \
@@ -418,5 +424,59 @@ if [ "$CCU_NOTIFY_DC_ENABLED" = "1" ] && is_uint "$DUTY_CYCLE" && command -v not
     _msg_dc="[CCU3] Duty Cycle hoch: $DUTY_CYCLE% (Limit: $CCU_NOTIFY_DC_THRESHOLD%)"
     notify_plugin_threshold "ccu_health" "duty_cycle" "$DUTY_CYCLE" "$CCU_NOTIFY_DC_THRESHOLD" "above" "$_msg_dc"
 fi
+
+# ---------------------------------------------------------------------------
+# Opt-in Auto-Acknowledge CCU3 Service Messages (Servicemeldungen)
+# ---------------------------------------------------------------------------
+# Mirrors the WebUI's "Alle bestätigen" action via local ReGa (tclrega.exe):
+# only acknowledges messages whose trigger datapoint supports OPERATION_WRITE
+# (or has no trigger datapoint). Throttled via a timestamp stamp file so the
+# plugin can keep running on the normal 2-minute cron cycle.
+auto_ack_service_messages() {
+    [ "$CCU_AUTO_ACK_ENABLED" = "1" ] || return 0
+    command -v curl >/dev/null 2>&1 || {
+        log "WARNING: auto-ack enabled but curl is unavailable"
+        return 0
+    }
+
+    _ack_stamp="$STATE_DIR/.ccu_auto_ack_last"
+    _ack_interval_sec=$((CCU_AUTO_ACK_INTERVAL_MIN * 60))
+    _ack_now=$(date +%s 2>/dev/null || printf '0')
+    if ! is_uint "$_ack_now" || [ "$_ack_now" -le 0 ]; then
+        return 0
+    fi
+
+    _ack_last=0
+    if [ -r "$_ack_stamp" ]; then
+        _ack_last_raw=$(sed -n '1p' "$_ack_stamp" 2>/dev/null | tr -d '\r\n ')
+        is_uint "$_ack_last_raw" && _ack_last=$_ack_last_raw
+    fi
+
+    if [ "$_ack_last" -gt 0 ] && [ $((_ack_now - _ack_last)) -lt "$_ack_interval_sec" ]; then
+        return 0
+    fi
+
+    _rega_url=${CCU_REGA_URL:-http://127.0.0.1:8181/tclrega.exe}
+    _rega_script='integer iAck = 0; integer iTotal = 0; integer iSkipped = 0; object oSvc = dom.GetObject(ID_SERVICES); if (oSvc) { string sAID; foreach(sAID, oSvc.EnumIDs()) { object oAlarm = dom.GetObject(sAID); if (oAlarm && oAlarm.IsTypeOf(OT_ALARMDP) && (oAlarm.AlState() == asOncoming)) { iTotal = iTotal + 1; object oDP = dom.GetObject(oAlarm.AlTriggerDP()); if (oDP) { if (oDP.Operations() & OPERATION_WRITE) { oAlarm.AlReceipt(); iAck = iAck + 1; } else { iSkipped = iSkipped + 1; } } else { oAlarm.AlReceipt(); iAck = iAck + 1; } } } } WriteLine("OK|" # iAck # "|" # iSkipped # "|" # iTotal);'
+
+    _rega_out=$(curl -sS --max-time 5 -X POST "$_rega_url" -d "$_rega_script" 2>/dev/null || true)
+    _ack_line=$(printf '%s\n' "$_rega_out" | tr -d '\r' | sed -n 's/^OK|\([0-9][0-9]*\)|\([0-9][0-9]*\)|\([0-9][0-9]*\)$/\1 \2 \3/p' | head -n 1)
+    if [ -z "$_ack_line" ]; then
+        log "WARNING: auto-ack ReGa query failed or returned unexpected output"
+        return 0
+    fi
+
+    set -- $_ack_line
+    _n_ack=${1:-0}
+    _n_skip=${2:-0}
+    _n_total=${3:-0}
+
+    if printf '%s\n' "$_ack_now" > "$_ack_stamp.tmp.$$" 2>/dev/null; then
+        mv -f "$_ack_stamp.tmp.$$" "$_ack_stamp" 2>/dev/null || rm -f "$_ack_stamp.tmp.$$" 2>/dev/null || true
+    fi
+    log "ccu_health auto-ack: acknowledged=$_n_ack skipped=$_n_skip total=$_n_total (interval=${CCU_AUTO_ACK_INTERVAL_MIN}m)"
+}
+
+auto_ack_service_messages
 
 exit 0
